@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0-beta.62
+
+- Poprawiony widok telefonu przy aktywnym wcześniejszym włączeniu kotła: pełny komunikat zawija się w szerokości panelu, zamiast rozszerzać stronę i pozostawiać pusty pas po prawej.
+- Test regresji dla ekranów 320–844 px, obrotu telefonu i powiększonego tekstu; sprawdzenie, że komunikat nie jest ucinany.
+- Zmiana dotyczy wyglądu komunikatu. Nastawy, harmonogramy i sposób sterowania pozostają bez zmian.
+
 ## 0.7.0-beta.61
 
 - Tapo: ponowne połączenie i wymiana gniazdka mogą korzystać z konta zapisanego w ESP. Puste pola nie kasują danych; panel nie odczytuje hasła z urządzenia.

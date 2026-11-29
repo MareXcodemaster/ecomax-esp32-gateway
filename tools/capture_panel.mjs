@@ -459,6 +459,13 @@ try {
   await page.locator('#temperature-cancel').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await screenshot('06-telefon');
+  await page.evaluate(()=>{
+    state.schedule_run={active:true,until:'30.11.2026 01:00',message:'Wcześniejsze włączenie aktywne; zakończenie według zegara kotła'};
+    renderControl();
+  });
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'active schedule fits the phone');
+  await screenshot('26-telefon-wczesniejsze-wlaczenie');
+  await page.evaluate(()=>{delete state.schedule_run;renderControl();});
   for(const width of [320,390]){
     await page.setViewportSize({width,height:844});await summary.click();
     const menuBox=await tools.locator('.tools-list').boundingBox();
