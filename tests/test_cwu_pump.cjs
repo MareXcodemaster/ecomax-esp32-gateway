@@ -1,7 +1,14 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {paint,validWeek,validSettings}=require('../src/panel_web/cwu_pump.js');
+const {paint,validWeek,validSettings,sameDevice}=require('../src/panel_web/cwu_pump.js');
 const empty=()=>Array.from({length:7},()=>Array(6).fill(0));
+test('Tapo credential repair matches paired MAC across DHCP changes without trusting a reused IP',()=>{
+ const paired={paired:true,host:'192.0.2.1',mac:'021122334455'};
+ assert.equal(sameDevice(paired,{host:'192.0.2.2',mac:paired.mac}),true);
+ assert.equal(sameDevice(paired,{host:paired.host,mac:''}),true);
+ assert.equal(sameDevice(paired,{host:paired.host,mac:'021122334466'}),false);
+ assert.equal(sameDevice({...paired,paired:false},{host:paired.host,mac:paired.mac}),false);
+});
 test('CWU circulation week is Monday first and retains all 336 half-hours',()=>{
  const week=paint(empty(),[0,0],[0,0],true);assert.equal(week[0][0],128);assert.equal(week[6][0],0);
  const last=paint(week,[6,47],[6,47],true);assert.equal(last[6][5],1);assert.equal(last[0][0],128);

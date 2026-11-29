@@ -2,8 +2,24 @@
 #include "tapo_discovery.hpp"
 #include "tapo_energy.hpp"
 #include "tapo_session.hpp"
+#include "tapo_connection.hpp"
 #include <cassert>
 void circulation_tests() {
+    {
+        using namespace tapo_connection;
+        assert(same_device("paired","192.0.2.10","021122334455","192.0.2.11","021122334455"));
+        assert(same_device("paired","192.0.2.10","021122334455","192.0.2.10",""));
+        assert(!same_device("paired","192.0.2.10","021122334455","192.0.2.10","021122334456"));
+        assert(!same_device("","192.0.2.10","021122334455","192.0.2.10","021122334455"));
+        assert(replacement(true,true,false,false,true,false,false)==Gate::ready); // Repair failed credentials on the same paired plug.
+        assert(replacement(true,false,false,true,false,false,false)==Gate::ready); // Confirmed OFF, including automatic standby.
+        assert(replacement(true,false,false,true,true,true,true)==Gate::on); // A checkbox cannot contradict a current ON read.
+        assert(replacement(true,false,false,false,false,true,false)==Gate::unconfirmed); // OFF mode alone is not a relay readback.
+        assert(replacement(true,false,false,false,false,true,true)==Gate::ready); // Owner disconnected an unreachable old plug.
+        assert(replacement(true,false,false,false,false,false,true)==Gate::unconfirmed); // Must stop automation before physical handover.
+        assert(replacement(true,true,true,true,false,true,true)==Gate::busy); // Do not abandon an in-flight command.
+        assert(replacement(false,false,false,false,true,false,false)==Gate::ready); // First pairing never controls the relay.
+    }
     {
         struct Config {char host[16]="192.0.2.20",identity[65]="fixture",mac[13]="021122334455";uint8_t auth[32]{},shadow[20]{};bool credentials=true,has_shadow=true,has_klap=true;circulation::Rules rules;unsigned revision=1;} c;
         tapo_session::Key key;assert(!key.matches(c));key.capture(c);assert(key.matches(c));

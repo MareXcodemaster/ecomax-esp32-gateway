@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0-beta.61
+
+- Tapo: ponowne połączenie i wymiana gniazdka mogą korzystać z konta zapisanego w ESP. Puste pola nie kasują danych; panel nie odczytuje hasła z urządzenia.
+- Poprawienie hasła tego samego sparowanego gniazdka zachowuje tryb, progi i harmonogram oraz nie wymaga wcześniejszego potwierdzenia wyłączenia.
+- Przy wymianie gniazdka panel odświeża stan starego urządzenia. Jeśli jest niedostępne, w trybie Wyłączona można potwierdzić jego fizyczne wyłączenie lub odłączenie od pompy. Potwierdzony stan ON nadal blokuje wymianę.
+- Zmiana połączenia nie koliduje z trwającym poleceniem przekaźnika. Nowe gniazdko wymaga wybrania trybu sterowania; pomiary energii poprzedniego urządzenia są czyszczone.
+- Błąd TPAP -2203 wyjaśnia odrzucenie danych logowania. Próby z odrzuconymi danymi pozostają wstrzymane do poprawienia hasła.
+
 ## 0.7.0-beta.60
 
 - Dotychczasowy przycisk „Włącz kocioł” pozwala rozpocząć pracę przed najbliższym okresem harmonogramu. Okno potwierdzenia pokazuje jego datę i godzinę zakończenia według zegara kotła; etykieta przycisku pozostaje bez zmian.

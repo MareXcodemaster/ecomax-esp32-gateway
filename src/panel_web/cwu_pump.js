@@ -11,7 +11,8 @@
   return next;
  }
  function validSettings(value){return Number.isFinite(value.lower)&&Number.isFinite(value.upper)&&value.lower>=5&&value.upper<=85&&value.upper-value.lower>=.5&&[0,1,2,3].includes(value.mode)&&typeof value.schedule_enabled==='boolean'&&validWeek(value.week);}
- if(typeof module!=='undefined'&&module.exports)module.exports={paint,validWeek,validSettings};
+ function sameDevice(data,value){return !!data?.paired&&(value.mac?!!data.mac&&value.mac===data.mac:value.host===data.host);}
+ if(typeof module!=='undefined'&&module.exports)module.exports={paint,validWeek,validSettings,sameDevice};
  if(typeof document==='undefined')return;
  let snapshot=null,visible=false,busy=false,loading=false,dirty=false,lastRead=0,epoch=0,scanSequence=null,week=Array.from({length:7},()=>Array(6).fill(0)),painting=null,focus=0;
  const $=id=>document.getElementById(id),days=['Poniedzia\u0142ek','Wtorek','\u015aroda','Czwartek','Pi\u0105tek','Sobota','Niedziela'];
@@ -61,7 +62,7 @@
    cell.disabled=busy;cell.tabIndex=day*48+slot===focus?0:-1;
   }
   $('pump-save').disabled=busy||!snapshot?.paired;
-  for(const id of ['pump-upper','pump-lower','pump-host','pump-username','pump-password','pump-connect-save','pump-device-select','pump-reset'])$(id).disabled=busy;
+  for(const id of ['pump-upper','pump-lower','pump-host','pump-username','pump-password','pump-connect-save','pump-device-select','pump-reset','pump-old-device-off'])$(id).disabled=busy;
   $('pump-connect-save').disabled=busy||!!snapshot?.scan_busy;$('pump-device-select').disabled=busy||!!snapshot?.scan_busy;
   $('pump-schedule-enabled').disabled=busy;
   $('pump-enabled').disabled=busy;
@@ -90,6 +91,12 @@
   $('pump-link').textContent=data.status||'Brak konfiguracji';
   $('pump-device').textContent=[data.protocol,data.model,data.host,data.mac].filter(Boolean).join(' / ');
   $('pump-credentials-note').hidden=!data.credentials_need_refresh;
+  $('pump-password').required=!data.configured||!!data.credentials_need_refresh||!!data.auth_blocked;
+  $('pump-password').placeholder=data.auth_blocked?'Wpisz poprawne hasło Tapo':data.configured?'Zapisane w ESP — zostaw puste':'';
+  $('pump-saved-credentials').hidden=!data.configured||!!data.auth_blocked;
+  const confirmOld=!!data.paired&&!!data.armed&&!data.fresh&&[0,3].includes(data.mode);
+  $('pump-old-device-confirm').hidden=!confirmOld;
+  if(!confirmOld)$('pump-old-device-off').checked=false;
   if(scanSequence!==null&&data.scan_sequence!==scanSequence&&!data.scan_busy)message('Znaleziono gniazdek Tapo: '+(data.devices||[]).length+'.');
   scanSequence=data.scan_sequence??null;
   $('pump-scan').disabled=busy||data.scan_busy;$('pump-scan').querySelector('span').textContent=data.scan_busy?'Wyszukiwanie...':'Wyszukaj gniazdka';
@@ -101,19 +108,35 @@
    $('pump-schedule-enabled').checked=!!data.schedule_enabled;if(validWeek(data.week))week=data.week.map(row=>row.slice());
   }
   if(!$('pump-host').value&&data.host)$('pump-host').value=data.host;
-  if(!$('pump-mac').value&&data.mac)$('pump-mac').value=data.mac;
+  if(!$('pump-mac').value&&data.mac&&$('pump-host').value===data.host)$('pump-mac').value=data.mac;
   grid();
  }
  async function refresh(force=false){
   if(!visible||loading||busy||(!force&&Date.now()-lastRead<1500))return;
   loading=true;const started=epoch;try{const result=await request('/api/cwu-pump');if(started===epoch&&!busy){render(result);lastRead=Date.now();}}catch(error){if(started===epoch&&!busy){$('pump-link').textContent='Brak po\u0142\u0105czenia z ESP';$('pump-on').textContent='Stan nieznany';tapState('unknown');}}finally{loading=false;}
  }
+ const operationId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+ async function prepareConnection(payload){
+  if(!snapshot?.armed||!snapshot.paired||sameDevice(snapshot,payload))return;
+  let current=await request('/api/cwu-pump');render(current);
+  if(!current.fresh||current.control_in_flight){
+   message('Sprawdzam stan starego gniazdka…');
+   await request('/api/cwu-pump',{action:'refresh',request_id:operationId()});
+   const deadline=Date.now()+20000;
+   do{
+    await new Promise(resolve=>setTimeout(resolve,1000));current=await request('/api/cwu-pump');render(current);
+   }while((!current.fresh||current.control_in_flight)&&!current.auth_blocked&&Date.now()<deadline);
+  }
+  if(current.control_in_flight)throw Error('Trwa polecenie do starego gniazdka. Spróbuj ponownie po jego zakończeniu.');
+  if(current.fresh&&current.on===true)throw Error('Stare gniazdko nadal podaje zasilanie. Wybierz „Wyłączona” przed zmianą gniazdka.');
+  if(!current.fresh&&!(payload.old_device_off&&[0,3].includes(current.mode)))throw Error('Nie ma odczytu starego gniazdka. Wybierz „Wyłączona”, odłącz je od pompy i zaznacz potwierdzenie w ustawieniach połączenia.');
+ }
  async function send(payload,quick=false){
   if(busy)return;busy=true;epoch++;grid();message('');
-  payload.request_id=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
-  try{const result=await request('/api/cwu-pump',payload);if(payload.action==='settings'&&!quick)dirty=false;render(result);message(payload.action==='feature'?(result.enabled?'Obsługa cyrkulacji włączona.':'Obsługa cyrkulacji wyłączona. Stan gniazdka nie został zmieniony.'):payload.action==='scan'?'Wyszukiwanie urz\u0105dze\u0144...':payload.action==='connect'?'Dane przyj\u0119te. Status połączenia jest widoczny powyżej.':quick?'Tryb zapisany w ESP. Aktualny stan pompy jest widoczny powyżej.':'Ustawienia zapisane. Automatyka jest włączona.');}
+  payload.request_id=operationId();let accepted=false;
+  try{if(payload.action==='connect')await prepareConnection(payload);const result=await request('/api/cwu-pump',payload);accepted=true;if(payload.action==='settings'&&!quick)dirty=false;render(result);message(payload.action==='feature'?(result.enabled?'Obsługa cyrkulacji włączona.':'Obsługa cyrkulacji wyłączona. Stan gniazdka nie został zmieniony.'):payload.action==='scan'?'Wyszukiwanie urz\u0105dze\u0144...':payload.action==='connect'?'Dane przyj\u0119te. Status połączenia jest widoczny powyżej.':quick?'Tryb zapisany w ESP. Aktualny stan pompy jest widoczny powyżej.':'Ustawienia zapisane. Automatyka jest włączona.');}
   catch(error){message(error.message,true);}
-  finally{if(payload.password)payload.password='';if(payload.action==='connect')$('pump-password').value='';busy=false;if(snapshot)$('pump-enabled').checked=!!snapshot.enabled;grid();refresh(true);}
+  finally{if(payload.password)payload.password='';if(payload.action==='connect'&&accepted){$('pump-password').value='';$('pump-username').value='';$('pump-old-device-off').checked=false;}busy=false;if(snapshot)$('pump-enabled').checked=!!snapshot.enabled;grid();refresh(true);}
  }
  function initDiagram(){root.EcoDrawings.mount('circulation',$('pump-tap'));}
   function init(){
@@ -126,6 +149,13 @@
   const credentialsNote=document.createElement('p');credentialsNote.id='pump-credentials-note';credentialsNote.className='pump-note';credentialsNote.hidden=true;
   credentialsNote.textContent='Po aktualizacji wpisz raz ponownie has\u0142o Tapo i wybierz Po\u0142\u0105cz lokalnie, aby uruchomi\u0107 TPAP.';
   $('pump-connect-form').before(credentialsNote);
+  const savedCredentials=document.createElement('p');savedCredentials.id='pump-saved-credentials';savedCredentials.className='pump-note';savedCredentials.hidden=true;
+  savedCredentials.textContent='Dane konta są zapisane w ESP. Zostaw e-mail i hasło puste, aby ich użyć. ESP łączy się automatycznie również po restarcie.';
+  $('pump-connect-form').before(savedCredentials);
+  const oldDevice=document.createElement('label');oldDevice.id='pump-old-device-confirm';oldDevice.className='check';oldDevice.hidden=true;
+  const oldDeviceCheck=document.createElement('input');oldDeviceCheck.id='pump-old-device-off';oldDeviceCheck.type='checkbox';
+  oldDevice.append(oldDeviceCheck,document.createTextNode('Stare gniazdko jest fizycznie wyłączone lub odłączone od pompy.'));
+  $('pump-connect-save').parentElement.before(oldDevice);
   const supported=document.createElement('p');supported.className='pump-note';supported.textContent='Gniazdka: Tapo P100, P105, P110, P110M i P115 z KLAP / TPAP. Starszy protokół AES i inne marki nie są obsługiwane.';
   $('pump-connect-form').before(supported);
   const table=$('pump-week'),head=document.createElement('thead'),header=document.createElement('tr'),corner=document.createElement('th'),hours=document.createElement('th'),axis=document.createElement('div');
@@ -142,7 +172,7 @@
   table.onkeydown=event=>{let row=event.target.closest('button');if(!row)return;let [day,slot]=point(row);if(event.key==='ArrowRight')slot++;else if(event.key==='ArrowLeft')slot--;else if(event.key==='ArrowUp')day--;else if(event.key==='ArrowDown')day++;else return;event.preventDefault();day=Math.max(0,Math.min(6,day));slot=Math.max(0,Math.min(47,slot));focus=day*48+slot;grid();table.querySelectorAll('button')[focus].focus();};
   for(const id of ['pump-upper','pump-lower','pump-schedule-enabled'])$(id).addEventListener('input',()=>{grid();});
   $('pump-settings').onsubmit=event=>{event.preventDefault();const value=fields();if(!validSettings(value)){message('G\u00f3rny pr\u00f3g musi by\u0107 wy\u017cszy od dolnego o co najmniej 0,5\u00b0C.',true);return;}send(value);};
-  $('pump-connect-form').onsubmit=event=>{event.preventDefault();send({action:'connect',host:$('pump-host').value.trim(),mac:$('pump-mac').value,username:$('pump-username').value,password:$('pump-password').value});};
+  $('pump-connect-form').onsubmit=event=>{event.preventDefault();send({action:'connect',host:$('pump-host').value.trim(),mac:$('pump-mac').value,username:$('pump-username').value,password:$('pump-password').value,old_device_off:$('pump-old-device-off').checked});};
   $('pump-scan').onclick=()=>send({action:'scan'});
   $('pump-enabled').onchange=()=>send({action:'feature',enabled:$('pump-enabled').checked});
   $('pump-start').onclick=()=>quickMode(2);
@@ -151,8 +181,8 @@
   $('pump-off').onclick=()=>quickMode(0);
   $('pump-auto').onclick=()=>quickMode(1);
   $('pump-reset').onclick=()=>{dirty=false;if(snapshot)render(snapshot);message('');};
-  $('pump-device-select').onchange=()=>{const found=snapshot?.devices?.find(d=>d.mac===$('pump-device-select').value);if(found){$('pump-host').value=found.host;$('pump-mac').value=found.mac;}};
-  $('pump-host').oninput=()=>{$('pump-mac').value='';};
+  $('pump-device-select').onchange=()=>{const found=snapshot?.devices?.find(d=>d.mac===$('pump-device-select').value);if(found){$('pump-host').value=found.host;$('pump-mac').value=found.mac;$('pump-old-device-off').checked=false;}};
+  $('pump-host').oninput=()=>{$('pump-mac').value='';$('pump-old-device-off').checked=false;};
   for(const [id,direction]of [['pump-earlier',-1],['pump-later',1]])$(id).onclick=()=>$('pump-week-scroll').scrollBy({left:direction*360,behavior:'smooth'});
   grid();icons();
  }

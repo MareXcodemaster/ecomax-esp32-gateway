@@ -4,6 +4,7 @@
 #include "tapo_discovery.hpp"
 #include "tapo_energy.hpp"
 #include "tapo_session.hpp"
+#include "tapo_connection.hpp"
 #include "third_party/esp_tapo/tapo_client.h"
 #include "smart_tapo.hpp"
 #include "esp_random.h"
@@ -49,6 +50,7 @@ Config config;
 SemaphoreHandle_t mutex,config_mutex;
 TaskHandle_t worker=nullptr;
 bool known=false,actual_on=false,linked=false,pending=false;
+bool refresh_requested=false,control_in_flight=false,connection_changing=false;
 uint64_t verified_ms=0,last_off_ms=0;
 unsigned writes=0;
 unsigned auth_attempts=0,auth_failures=0;
@@ -66,6 +68,7 @@ bool scan_requested=false,scan_busy=false;
 unsigned scan_sequence=0;
 std::string scan_request_id;
 struct Lock {SemaphoreHandle_t m;Lock(SemaphoreHandle_t v):m(v){xSemaphoreTake(m,portMAX_DELAY);}~Lock(){xSemaphoreGive(m);}};
+struct ConnectionEdit {bool active=false;~ConnectionEdit(){if(active){Lock l(mutex);connection_changing=false;}}};
 uint64_t now(){return esp_timer_get_time()/1000;}
 int random_fill(void *,unsigned char *out,size_t size){esp_fill_random(out,size);return 0;}
 void crypto_yield(){vTaskDelay(1);}
@@ -167,6 +170,7 @@ void run_session(){
     for(;;){
         runtime_stats::sample(runtime_stats::Task::tapo,8192);
         vTaskDelay(pdMS_TO_TICKS(500));Config c;{Lock l(mutex);c=config;}
+        {Lock l(mutex);if(refresh_requested){next_read=0;refresh_requested=false;}}
         if(!c.enabled){client.reset();policy.demand=false;{Lock l(mutex);if(config.enabled)continue;known=linked=pending=scan_requested=scan_busy=false;decision={};status="Obsluga cyrkulacji wylaczona";}return;}
         bool scan;{Lock l(mutex);scan=scan_requested;scan_requested=false;if(scan)scan_busy=true;}
         if(scan&&state::network().connected&&!updates::installing()){find(c);next_discovery=now()+60000;}
@@ -234,13 +238,13 @@ void run_session(){
         }
         bool changing=d.manage&&on!=d.on;
         if(changing){
-            {Lock l(mutex);if(c.revision!=config.revision)continue;pending=true;status="Oczekiwanie na potwierdzenie pompki";}
+            {Lock l(mutex);if(c.revision!=config.revision||connection_changing)continue;control_in_flight=true;pending=true;status="Oczekiwanie na potwierdzenie pompki";}
             cJSON *response=nullptr;
             bool acknowledged=call(client,d.on?R"JSON({"method":"set_device_info","params":{"device_on":true}})JSON":R"JSON({"method":"set_device_info","params":{"device_on":false}})JSON",response);
             cJSON_Delete(response);{Lock l(mutex);++writes;}
             bool observed=false;std::string check_id,check_name,check_type,check_mac;
             bool checked=read(client,c,check_id,observed,check_name,check_type,check_mac);
-            {Lock l(mutex);linked=checked;if(checked){known=true;actual_on=observed;verified_ms=now();if(!observed)last_off_ms=now();}
+            {Lock l(mutex);control_in_flight=false;if(c.revision!=config.revision)continue;linked=checked;if(checked){known=true;actual_on=observed;verified_ms=now();if(!observed)last_off_ms=now();}
              pending=!checked||observed!=d.on;status=checked&&observed==d.on?"Stan potwierdzony w Tapo":"Zmiana niepotwierdzona; oczekiwanie na odczyt";}
             if(!acknowledged||!checked)client.reset();
         }else{Lock l(mutex);pending=false;}
@@ -308,35 +312,61 @@ bool self_test(){
     input.fresh=false;return !p.step(rules,input).on&&tapo_tpap::self_test(random_fill,nullptr,crypto_yield);
 }
 bool configure(const cJSON *request,std::string &error){
-    Lock save(config_mutex);Config next;{Lock l(mutex);next=config;}
+    Lock save(config_mutex);ConnectionEdit connection_edit;Config next;{Lock l(mutex);next=config;}
     auto action=text(get(request,"action"));
     auto request_id=text(get(request,"request_id"));
     if(request_id.size()!=32||request_id.find_first_not_of("0123456789abcdef")!=std::string::npos){error="Brak identyfikatora operacji";return false;}
     for(const auto &seen:next.requests)if(request_id==seen)return true;
     if(action!="feature"&&!next.enabled){error="Najpierw wlacz obsluge cyrkulacji CWU";return false;}
+    if(action=="refresh"){
+        if(!start_worker()){error="Brak pamieci na odczyt Tapo";return false;}
+        Lock l(mutex);refresh_requested=true;return true;
+    }
     if(action=="scan"){
         if(!start_worker()){error="Brak pamieci na wyszukiwanie";return false;}
         Lock l(mutex);if(request_id==scan_request_id)return true;if(scan_busy||scan_requested){error="Wyszukiwanie juz trwa";return false;}scan_request_id=request_id;scan_requested=true;return true;
     }
+    bool reconnect=false;
     if(action=="feature"){
         auto *enabled=get(request,"enabled");if(!cJSON_IsBool(enabled)){error="Nieprawidlowy stan funkcji";return false;}
         next.enabled=cJSON_IsTrue(enabled);
     }else if(action=="connect"){
         auto host=text(get(request,"host")),user=text(get(request,"username")),password=text(get(request,"password"));
-        if(!private_ip(host.c_str())||user.size()>128||password.empty()||password.size()>128){error="Sprawdz IP oraz haslo konta Tapo";return false;}
-        {Lock l(mutex);if(config.armed&&(!known||!linked||now()-verified_ms>20000||actual_on)){error="Najpierw wylacz pompke i poczekaj na potwierdzenie";return false;}}
-        uint8_t user_hash[20]{},pass_hash[20]{};
-        bool hashed=mbedtls_sha1(reinterpret_cast<const unsigned char *>(user.data()),user.size(),user_hash)==0&&
-            mbedtls_sha1(reinterpret_cast<const unsigned char *>(password.data()),password.size(),pass_hash)==0;
-        std::vector<uint8_t> input(user_hash,user_hash+20);input.insert(input.end(),pass_hash,pass_hash+20);
-        auto auth=hashed?TapoCipher::sha256(input):std::vector<uint8_t>{};
-        if(hashed){memcpy(next.shadow,pass_hash,20);next.has_shadow=true;next.has_klap=!user.empty();next.auth_blocked=false;next.auth_error[0]=0;next.auth_stage[0]=0;next.auth_code=next.auth_http=0;next.derive_ms=next.auth_ms=0;}
-        mbedtls_platform_zeroize(user_hash,sizeof(user_hash));mbedtls_platform_zeroize(pass_hash,sizeof(pass_hash));
-        mbedtls_platform_zeroize(user.data(),user.size());mbedtls_platform_zeroize(password.data(),password.size());
-        if(auth.size()!=32){error="Nie przygotowano logowania";return false;}
+        if(!private_ip(host.c_str())||user.size()>128||password.size()>128){error="Sprawdz IP oraz dane konta Tapo";return false;}
         auto mac=tapo_discovery::normalize_mac(text(get(request,"mac")));
         if(!text(get(request,"mac")).empty()&&mac.empty()){error="Nieprawidlowy MAC Tapo";return false;}
-        memcpy(next.auth,auth.data(),32);next.credentials=true;next.armed=false;next.identity[0]=0;snprintf(next.host,sizeof(next.host),"%s",host.c_str());snprintf(next.mac,sizeof(next.mac),"%s",mac.c_str());
+        reconnect=tapo_connection::same_device(next.identity,next.host,next.mac,host.c_str(),mac.c_str());
+        {Lock l(mutex);
+         bool fresh=known&&linked&&now()-verified_ms<=20000;
+         bool stopped=next.rules.mode==circulation::Mode::off||next.rules.mode==circulation::Mode::manual_off;
+         auto gate=tapo_connection::replacement(next.armed,reconnect,control_in_flight,fresh,actual_on,stopped,cJSON_IsTrue(get(request,"old_device_off")));
+         if(gate!=tapo_connection::Gate::ready){
+             refresh_requested=true;
+             error=gate==tapo_connection::Gate::busy?"Trwa polecenie do starego gniazdka. Zaczekaj na zakonczenie":
+                 gate==tapo_connection::Gate::on?"Stare gniazdko nadal podaje zasilanie. Wybierz Wylaczona przed jego zmiana":
+                 "Nie mozna potwierdzic stanu starego gniazdka. Odswiez odczyt lub potwierdz jego fizyczne wylaczenie w trybie Wylaczona";
+             return false;
+         }
+         connection_changing=true;connection_edit.active=true;
+        }
+        if(password.empty()){
+            if(!next.credentials||(!next.has_shadow&&!next.has_klap)){error="Wpisz haslo Tapo przy pierwszym polaczeniu";return false;}
+            if(!user.empty()){error="Zmiana konta Tapo wymaga wpisania hasla. Aby uzyc zapisanych danych, zostaw oba pola puste";return false;}
+            if(next.auth_blocked){error="Tapo odrzucilo zapisane dane logowania. Wpisz poprawne haslo konta i polacz ponownie";return false;}
+        }else{
+            uint8_t user_hash[20]{},pass_hash[20]{};
+            bool hashed=mbedtls_sha1(reinterpret_cast<const unsigned char *>(user.data()),user.size(),user_hash)==0&&
+                mbedtls_sha1(reinterpret_cast<const unsigned char *>(password.data()),password.size(),pass_hash)==0;
+            std::vector<uint8_t> input(user_hash,user_hash+20);input.insert(input.end(),pass_hash,pass_hash+20);
+            auto auth=hashed?TapoCipher::sha256(input):std::vector<uint8_t>{};
+            if(hashed){memcpy(next.shadow,pass_hash,20);next.has_shadow=true;next.has_klap=!user.empty();next.auth_blocked=false;next.auth_error[0]=0;next.auth_stage[0]=0;next.auth_code=next.auth_http=0;next.derive_ms=next.auth_ms=0;}
+            mbedtls_platform_zeroize(user_hash,sizeof(user_hash));mbedtls_platform_zeroize(pass_hash,sizeof(pass_hash));
+            mbedtls_platform_zeroize(user.data(),user.size());mbedtls_platform_zeroize(password.data(),password.size());
+            if(auth.size()!=32){error="Nie przygotowano logowania";return false;}
+            memcpy(next.auth,auth.data(),32);mbedtls_platform_zeroize(auth.data(),auth.size());next.credentials=true;
+        }
+        if(!reconnect){next.armed=false;next.identity[0]=0;snprintf(next.mac,sizeof(next.mac),"%s",mac.c_str());}
+        snprintf(next.host,sizeof(next.host),"%s",host.c_str());
     }else if(action=="settings"){
         auto *low=get(request,"lower"),*high=get(request,"upper"),*mode=get(request,"mode"),*schedule=get(request,"schedule_enabled"),*week=get(request,"week");
         if(!cJSON_IsNumber(low)||!cJSON_IsNumber(high)||!cJSON_IsNumber(mode)||!cJSON_IsBool(schedule)||!cJSON_IsArray(week)||cJSON_GetArraySize(week)!=7){error="Nieprawidlowe ustawienia pompki";return false;}
@@ -350,7 +380,7 @@ bool configure(const cJSON *request,std::string &error){
     snprintf(next.requests[next.request_cursor],33,"%s",request_id.c_str());next.request_cursor=(next.request_cursor+1)%8;
     next.revision++;
     updates::FlashGuard flash;if(!flash.acquired||!store(next)){error="Nie zapisano konfiguracji; trwa aktualizacja lub blad pamieci";return false;}
-    {Lock l(mutex);config=next;if(action=="connect"){known=linked=false;alias.clear();model.clear();protocol.clear();}if(!next.enabled){known=linked=pending=false;decision={};}status=next.enabled?"Oczekiwanie na odczyt Tapo":"Obsluga cyrkulacji wylaczona";}
+    {Lock l(mutex);config=next;if(action=="connect"){known=linked=pending=false;if(!reconnect){alias.clear();model.clear();protocol.clear();energy={};energy_days={};energy_ms=energy_history_ms=0;}}if(!next.enabled){known=linked=pending=false;decision={};}status=next.enabled?"Oczekiwanie na odczyt Tapo":"Obsluga cyrkulacji wylaczona";}
     if(next.enabled&&!start_worker()){error="Brak pamieci na zadanie Tapo";return false;}return true;
 }
 cJSON *snapshot(){
@@ -359,6 +389,7 @@ cJSON *snapshot(){
     Lock l(mutex);auto sampled_ms=now();bool fresh=linked&&known&&sampled_ms-verified_ms<=20000;
     cJSON_AddBoolToObject(out,"enabled",config.enabled);
     cJSON_AddBoolToObject(out,"configured",config.credentials);cJSON_AddBoolToObject(out,"paired",*config.identity);cJSON_AddBoolToObject(out,"armed",config.armed);
+    cJSON_AddBoolToObject(out,"control_in_flight",control_in_flight);cJSON_AddBoolToObject(out,"auth_blocked",config.auth_blocked);
     cJSON_AddStringToObject(out,"host",config.host);cJSON_AddStringToObject(out,"alias",alias.c_str());cJSON_AddStringToObject(out,"model",model.c_str());
     cJSON_AddStringToObject(out,"protocol",protocol.c_str());cJSON_AddBoolToObject(out,"credentials_need_refresh",config.credentials&&!config.has_shadow);
     cJSON_AddStringToObject(out,"auth_stage",config.auth_stage);cJSON_AddNumberToObject(out,"auth_http",config.auth_http);cJSON_AddNumberToObject(out,"auth_code",config.auth_code);

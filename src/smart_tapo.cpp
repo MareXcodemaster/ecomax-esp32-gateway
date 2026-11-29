@@ -64,7 +64,7 @@ bool Client::handshake(const Bytes &auth,const Bytes &shadow,bool has_klap){
         if(!integer(code,0,0)){
             int n=cJSON_IsNumber(code)?code->valueint:0;
             rejected_=n==-2203||n==-2101||n==9999;
-            error_="TPAP / "+trace_.stage+": kod "+std::to_string(n)+(rejected_?"; proby wstrzymane":"; uzgadnianie odrzucone");return false;
+            error_="TPAP / "+trace_.stage+": kod "+std::to_string(n)+(n==-2203?"; Tapo odrzucilo dane logowania. Wpisz poprawne haslo konta; proby wstrzymane":n==-2101?"; Tapo czasowo blokuje logowanie. Odczekaj przed kolejna proba":rejected_?"; proby wstrzymane":"; uzgadnianie odrzucone");return false;
         }
         if(!cJSON_IsObject(get(response.v,"result"))){error_="Niepelna odpowiedz logowania TPAP";return false;}return true;
     };

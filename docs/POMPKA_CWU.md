@@ -71,6 +71,26 @@ Zmiana IP nie powinna wymagac ponownego parowania; izolacja klientow
 Wi-Fi i rozne VLAN-y moga blokowac wyszukiwanie. Rezerwacja DHCP jest
 dodatkowym, przydatnym zabezpieczeniem przed zmiana adresu.
 
+## Zapamiętane konto i wymiana gniazdka
+
+Od beta.61 przycisk **Połącz lokalnie** może korzystać z zapisanego konta:
+pozostaw **e-mail i hasło puste**. Dotyczy to ponownego połączenia oraz
+nowego gniazdka przypisanego do tego samego konta. Po restarcie ESP
+łączy się samodzielnie; sesje są odnawiane automatycznie.
+
+Po zmianie hasła w aplikacji Tapo wpisz nowe hasło raz w panelu ESP.
+Panel nie zmienia hasła konta TP-Link. Przy komunikacie o odrzuconych
+danych trzeba je poprawić — puste pola nie odblokują kolejnych prób.
+Poprawienie danych tego samego sparowanego gniazdka zachowuje jego tryb,
+progi i harmonogram, także gdy nie ma obecnie odczytu.
+
+Aby wymienić gniazdko, wybierz **Wyłączona**, następnie wyszukaj nowe
+urządzenie i wybierz je po nazwie, modelu oraz MAC. Panel odświeży stan
+starego gniazdka przed zapisem. Gdy stare urządzenie jest niedostępne,
+wyłącz je fizycznie lub odłącz od pompy, a potem zaznacz odpowiednie
+potwierdzenie w sekcji połączenia. Gdy odczyt potwierdza włączone zasilanie,
+najpierw je wyłącz. Po sparowaniu nowego gniazdka wybierz tryb sterowania.
+
 ## Proste sterowanie
 
 Na gorze zakladki jest osobna sekcja **Priorytet grzania CWU** z przyciskiem

@@ -16,13 +16,13 @@ const server=createServer(async(req,res)=>{
    if(applied.has(body.request_id)){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(state));return;}applied.add(body.request_id);
    if(body.action==='scan')state.devices=[{host:'192.168.1.222',mac:'021122334455',model:'P110',protocol:'KLAP'}];
    if(body.action==='feature')state={...state,enabled:body.enabled};
-   if(body.action==='connect')state={...state,host:body.host,mac:body.mac,configured:true,paired:true,model:'P110',protocol:'TPAP',alias:'Pompa DEMO',fresh:true,on:false,status:'Polaczono lokalnie',energy:{supported:true,fresh:true,history_fresh:true,power_w:4,today_kwh:.01,month_kwh:.12,week_kwh:.07,days:Array.from({length:7},(_,i)=>({date:'2026-01-0'+(i+1),kwh:.01}))}};
+   if(body.action==='connect')state={...state,host:body.host,mac:body.mac,configured:true,paired:true,armed:false,model:'P110',protocol:'TPAP',alias:'Pompa DEMO',fresh:true,on:false,status:'Polaczono lokalnie',energy:{supported:true,fresh:true,history_fresh:true,power_w:4,today_kwh:.01,month_kwh:.12,week_kwh:.07,days:Array.from({length:7},(_,i)=>({date:'2026-01-0'+(i+1),kwh:.01}))}};
    if(body.action==='settings'){state={...state,...body,armed:true};if(settingsResponseUpper!==null){state.upper=settingsResponseUpper;settingsResponseUpper=null;}if(failPost){failPost=false;res.destroy();return;}}
   }
   res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(state));return;
  }
  if(url.pathname==='/'){
-  res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mirror.css"><link rel="stylesheet" href="/week.css"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/cwu_pump.css"><link rel="stylesheet" href="/process_drawings.css"><script src="/process_drawings.js"></script><main></main><script src="/lucide.js"></script><script>function icons(){lucide.createIcons();} const EcoMirror={clock:s=>String(Math.floor(s/2)).padStart(2,"0")+":"+(s%2?"30":"00")};async function request(path,payload){const r=await fetch(path,{method:payload?"POST":"GET",headers:{"Content-Type":"application/json"},body:payload?JSON.stringify(payload):undefined});if(!r.ok)throw Error("HTTP "+r.status);return r.json();}</script><script src="/cwu_pump.js"></script><script>EcoCwuPump.init();document.querySelector("section").hidden=false;EcoCwuPump.show(true);</script>');return;
+  res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mirror.css"><link rel="stylesheet" href="/week.css"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/cwu_pump.css"><link rel="stylesheet" href="/process_drawings.css"><script src="/process_drawings.js"></script><main></main><script src="/lucide.js"></script><script>function icons(){lucide.createIcons();} const EcoMirror={clock:s=>String(Math.floor(s/2)).padStart(2,"0")+":"+(s%2?"30":"00")};async function request(path,payload){const r=await fetch(path,{method:payload?"POST":"GET",headers:{"Content-Type":"application/json"},body:payload?JSON.stringify(payload):undefined});if(!r.ok)throw Error("HTTP "+r.status);return r.json();}</script><script src="/cwu_pump.js"></script><script>EcoCwuPump.init();document.querySelector("section").hidden=false;EcoCwuPump.show(true);setInterval(()=>EcoCwuPump.refresh(),1500);</script>');return;
  }
  const path=resolve(root,'.'+decodeURIComponent(url.pathname));if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
  try{res.writeHead(200,{'Content-Type':{'.css':'text/css','.js':'text/javascript','.woff2':'font/woff2','.jpg':'image/jpeg','.png':'image/png'}[extname(path)]||'application/octet-stream'}).end(await readFile(path));}catch{res.writeHead(404).end();}
@@ -35,6 +35,7 @@ try{
  for(const width of [320,390,1280]){
   await page.setViewportSize({width,height:960});await page.goto(origin);await page.locator('#pump-link').filter({hasText:'Nie skonfigurowano'}).waitFor({state:'attached'});
   assert.equal(await page.locator('#pump-save').isDisabled(),true);assert.equal(await page.locator('#pump-schedule-panel').isHidden(),true);
+   assert.equal(await page.locator('#pump-password').evaluate(el=>el.required),true,'first setup requires credentials');
   assert.equal(await page.locator('#pump-content').isHidden(),true);await page.locator('#pump-enabled').check();await page.locator('#pump-content').waitFor();
   await page.locator('#pump-connect').locator('summary').click();await page.locator('#pump-scan').click();
   await page.locator('#pump-device-select option[value="021122334455"]').waitFor({state:'attached'});
@@ -42,6 +43,14 @@ try{
   await page.locator('#pump-password').fill('demo-pump-password');await page.locator('#pump-connect-save').click();
   await page.locator('#pump-message').filter({hasText:'Dane przyj'}).waitFor();assert.equal(await page.locator('#pump-password').inputValue(),'');
   assert.equal(posts.at(-1).username,'');assert.match(await page.locator('#pump-device').innerText(),/^TPAP/);
+   assert.equal(await page.locator('#pump-password').evaluate(el=>el.required),false,'saved account does not ask for the password again');
+   assert.equal(await page.locator('#pump-saved-credentials').isVisible(),true);
+   await page.locator('#pump-connect-save').click();await page.locator('#pump-message').filter({hasText:'Dane przyj'}).waitFor();
+   assert.equal(posts.at(-1).password,'','reconnect submits saved credentials without exposing a secret to the browser');
+   assert.equal(posts.at(-1).action,'connect');
+   await page.locator('#pump-host').fill('192.168.1.224');await page.evaluate(()=>EcoCwuPump.refresh(true));
+   assert.equal(await page.locator('#pump-mac').inputValue(),'','a refresh must not attach the old MAC to a replacement IP');
+   await page.locator('#pump-device-select').selectOption('021122334455');
   assert.equal(await page.locator('#pump-power').innerText(),'4,0 W');assert.equal(await page.locator('#pump-energy-week').innerText(),'0,070 kWh');assert.equal(await page.locator('#pump-energy-days li').count(),7);
   assert.deepEqual(await page.locator('.pump-controls button').allTextContents(),['Automatycznie','Ręcznie','Wyłączona']);
   assert.equal(await page.locator('.pump-controls button').evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth)),true,'mode labels fit inside their controls');
@@ -103,6 +112,18 @@ try{
   state.fresh=false;state.on=true;await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-tap[data-state="unknown"]').waitFor();
   for(const selector of ['.hot-flow','.return-flow','.pump-rotor'])assert.equal(await page.locator(selector).evaluate(el=>getComputedStyle(el).animationPlayState),'paused');
   state.fresh=true;state.on=false;
+   state.armed=true;state.mode=0;state.devices.push({host:'192.168.1.223',mac:'021122334466',model:'P100',protocol:'TPAP'});
+   await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-device-select option[value="021122334466"]').waitFor({state:'attached'});
+   await page.locator('#pump-device-select').selectOption('021122334466');state.on=true;
+   const beforeBlocked=posts.filter(p=>p.action==='connect').length;
+   await page.locator('#pump-connect-save').click();await page.locator('#pump-message').filter({hasText:'nadal podaje zasilanie'}).waitFor();
+   assert.equal(posts.filter(p=>p.action==='connect').length,beforeBlocked,'do not abandon a running old pump');
+   state.fresh=false;state.on=null;state.auth_blocked=true;
+   await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-old-device-confirm').waitFor();
+   await page.locator('#pump-old-device-off').check();await page.locator('#pump-password').fill('corrected-demo-password');await page.locator('#pump-connect-save').click();await page.locator('#pump-message').filter({hasText:'Dane przyj'}).waitFor();
+   assert.equal(posts.at(-1).action,'connect');assert.equal(posts.at(-1).old_device_off,true);
+   assert.equal(posts.at(-1).password,'corrected-demo-password');assert.equal(posts.at(-1).host,'192.168.1.223');
+   state.auth_blocked=false;
   failGet=true;await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-tap[data-state="unknown"]').waitFor();assert.equal(await page.locator('.return-flow').evaluate(el=>getComputedStyle(el).animationPlayState),'paused');failGet=false;
   await page.locator('#pump-enabled').uncheck();await page.locator('#pump-content').waitFor({state:'hidden'});assert.equal(posts.at(-1).action,'feature');assert.equal(state.on,false,'disabling feature does not send a relay command');
   state={...state,enabled:false,configured:false,paired:false,armed:false,host:'',mac:'',fresh:false,on:null,status:'Nie skonfigurowano',mode:0,schedule_enabled:false,week:Array.from({length:7},()=>Array(6).fill(0))};
