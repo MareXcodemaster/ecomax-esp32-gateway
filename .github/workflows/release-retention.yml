@@ -1,0 +1,40 @@
+name: Keep recent beta releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v0.7.0-beta.'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Keep the ten highest beta versions
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const keep = 10;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+            const betaNumber = (tag) => {
+              const match = /^v\d+\.\d+\.\d+-beta\.(\d+)$/.exec(tag);
+              return match ? Number(match[1]) : null;
+            };
+            const betas = releases
+              .filter((release) => release.prerelease && !release.draft && betaNumber(release.tag_name) !== null)
+              .sort((left, right) => betaNumber(right.tag_name) - betaNumber(left.tag_name));
+            for (const release of betas.slice(keep)) {
+              core.info(`Deleting old beta release ${release.tag_name}; its Git tag stays intact.`);
+              await github.rest.repos.deleteRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: release.id,
+              });
+            }
