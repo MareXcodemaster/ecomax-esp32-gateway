@@ -457,11 +457,11 @@ Outcome decode(const uint8_t *raw, size_t length, const Schema &context, cJSON *
         case 220: {
             plum::ThermostatSettings settings;
             if(!plum::decode_thermostats(raw+8,length-10,settings)) return {"payload_mismatch"};
-            number(out,"thermostat_slots",settings.slots); number(out,"parameters_per_thermostat",plum::thermostat_parameters);
+            number(out,"thermostat_slots",settings.slots); number(out,"parameters_per_thermostat",settings.wire_parameters);
             auto *items=array(out,"parameters");
             for(unsigned slot=0;slot<settings.slots;++slot) for(unsigned i=0;i<plum::thermostat_parameters;++i) {
                 const auto &v=settings.values[slot][i]; auto *item=object(items);
-                number(item,"thermostat",slot); number(item,"wire_index",1+slot*plum::thermostat_parameters+i);
+                number(item,"thermostat",slot); number(item,"wire_index",1+slot*settings.wire_parameters+i);
                 number(item,"size",plum::thermostat_sizes[i]); boolean(item,"present",v.present);
                 if(item) cJSON_AddStringToObject(item,"name",plum::thermostat_names[i]);
                 number(item,"value",v.value); number(item,"min",v.low); number(item,"max",v.high); ++fields;

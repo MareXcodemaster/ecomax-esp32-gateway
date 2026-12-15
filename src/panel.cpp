@@ -333,7 +333,7 @@ J *rs_room_parameter_target(const char *id,bool match_sensor=true) {
     cJSON_ArrayForEach(row,get(data,"menu"))if(!strcmp(str(get(row,"index")),key.c_str()))text(v,"name",str(get(row,"name")));
     number(v,"before",wire==1?p.value&127:(p.value-offset)*mult); number(v,"min",wire==1?p.low:(p.low-offset)*mult); number(v,"max",wire==1?p.high:(p.high-offset)*mult); number(v,"step",wire==1?1:mult);
     text(v,"unit",wire==1?"":wire==8?"dni":wire==5||wire==7?"h.":wire==6?"min.":"\u00b0C"); text(v,"value_kind",wire==1?"enum":"number"); flag(v,"generic",true); flag(v,"cached",false); flag(v,"risk",false);
-    text(v,"schema","RS485_220_37_ECOSTER"); text(v,"wire_key",key.c_str()); number(v,"wire_index",wire); number(v,"wire_width",plum::thermostat_sizes[wire-1]); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*plum::thermostat_parameters); number(v,"menu_index",-1);
+    text(v,"schema","RS485_220_ECOSTER"); text(v,"wire_key",key.c_str()); number(v,"wire_index",wire); number(v,"wire_width",plum::thermostat_sizes[wire-1]); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*native_room.wire_parameters); number(v,"parameter_count",native_room.wire_parameters); number(v,"menu_index",-1);
     number(v,"wire_unit",units[wire-1]); number(v,"wire_mult",wire==1?1:mult); number(v,"wire_offset",offset); number(v,"profile_mode",m.value&127); number(v,"profile_raw",m.value);
     number(v,"parameter_sample_ms",native_room_ms); std::string observed="ecoSterMode"+std::to_string(slot+1); text(v,"observed_key",wire==1?observed.c_str():"");
     auto *options=cJSON_CreateArray(); if(wire==1)for(unsigned i=0;i<8;++i) {auto *o=cJSON_CreateObject();number(o,"value",i);text(o,"label",room_modes[i]);cJSON_AddItemToArray(options,o);} put(v,"options",options); return v;
@@ -672,7 +672,7 @@ J *rs_target(const char *id,bool *sensor_pending) {
         number(v,"active_target",effective); number(v,"parameter_sample_ms",native_room_ms);
         number(v,"min",low); number(v,"max",high); number(v,"step",d->step); text(v,"measured_key",d->measured); text(v,"menu_index",id);
         number(v,"profile_mode",mode); number(v,"profile_raw",m.value); flag(v,"active_profile",active); flag(v,"legacy",true);
-        number(v,"wire_index",index+1); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*plum::thermostat_parameters); number(v,"parameter_count",plum::thermostat_parameters); copy(v,"sample_ms",get(sensor.p,"updated_ms"));
+        number(v,"wire_index",index+1); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*native_room.wire_parameters); number(v,"parameter_count",native_room.wire_parameters); copy(v,"sample_ms",get(sensor.p,"updated_ms"));
         text(v,"transport","rs485"); text(v,"value_source","RS485 THERMOSTAT_PARAMETERS 220 + SENSOR_DATA 53"); return v;
     }
     auto *meta=get(body("rmCurrentDataParamsEdits"),id);
@@ -1067,7 +1067,8 @@ bool rs_refresh(bool background) {
         transport::Reply config_reply;
         if(transport::request_readonly(94,room_request,sizeof(room_request),222,config_reply)) {
             Owned metadata{protocol::describe(config_reply.bytes,config_reply.length)}; auto *details=get(metadata.p,"data");
-            if(!strcmp(str(get(metadata.p,"state")),"decoded")&&num(get(details,"start"))==0&&num(get(details,"count"))==37) {
+            const unsigned expected=1+native_room.slots*native_room.wire_parameters;
+            if(!strcmp(str(get(metadata.p,"state")),"decoded")&&num(get(details,"start"))==0&&num(get(details,"count"))==expected) {
                 auto *wrap=cJSON_CreateObject(); copy(wrap,"data",get(details,"parameters")); put(raw,"rsThermostatConfig",wrap); native_room_config_ms=now();
             }
         }
@@ -1337,7 +1338,7 @@ J *execute_generic(const J *t,const J *payload,const J *prepared_now=nullptr) {
         text(result,"ack_hex",ack_hex);
         text(result,"message",!reply.sent?"Nie wyslano polecenia RS485":matched?(ack?"Nastawe potwierdzono ACK i nowym odczytem wybranego parametru":"Odczytano nowa nastawe, ale brak ACK polecenia"):"Zmiana niepotwierdzona. Nie ponowiono polecenia ani nie przywracano nastawy automatycznie");
         text(result,"verification_source","RS485 REMOTE_MENU 86 / komenda 5 + jeden nowy odczyt 214 / komenda 4, count=1");
-        if(room_parameter) {text(result,"verification_source","RS485 93 / nastawa ecoSTER + ACK 221 + nowy odczyt 220");number(result,"thermostat_slot",num(get(p,"thermostat_slot")));number(result,"readback_parameter_count",37);text(result,"read_scope","thermostat_parameters");}
+        if(room_parameter) {text(result,"verification_source","RS485 93 / nastawa ecoSTER + ACK 221 + nowy odczyt 220");number(result,"thermostat_slot",num(get(p,"thermostat_slot")));number(result,"readback_parameter_count",1+native_room.slots*native_room.wire_parameters);text(result,"read_scope","thermostat_parameters");}
         if(audit)text(result,"message","Audyt: nadano obecna wartosc; wynik ACK i odczytu w szczegolach. Nie testowano zmiany wartosci");
         auto *timing=cJSON_CreateObject(); number(timing,"preflight",(sent-started)/1000.0); number(timing,"write_rs485",(acknowledged-sent)/1000.0); number(timing,"readback",(now()-acknowledged)/1000.0); number(timing,"total",(now()-started)/1000.0); put(result,"timing_seconds",timing);
         { Lock lock; if(!reply.sent) number(data,"write_count",num(get(data,"write_count"))-1); auto *record=item(get(data,"tests"),0); J *v; cJSON_ArrayForEach(v,result) copy(record,v->string,v); text(record,"result",status); }
@@ -1463,7 +1464,7 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
     const char *status=!dispatched?"not_sent":matched>=required?(ack?"verified":"observed_only"):"unverified";
     text(result,"state",status); flag(result,"sent",dispatched); flag(result,"ack_ok",ack); number(result,"observed",observed); number(result,"effective",effective); number(result,"matched_reads",matched); put(result,"read_errors",errors);
     number(result,"readback_attempts",attempts); number(result,"required_reads",required);
-    if(direct) { text(result,"read_scope",d->legacy?"thermostat_parameters":"single_parameter"); number(result,"readback_parameter_count",d->legacy?37:1); }
+    if(direct) { text(result,"read_scope",d->legacy?"thermostat_parameters":"single_parameter"); number(result,"readback_parameter_count",d->legacy?1+native_room.slots*native_room.wire_parameters:1); }
     text(result,"message",!dispatched?"Nie wyslano polecenia. Sprawdz polaczenie RS485":matched>=required?(ack?(direct?"Nastawe potwierdzono ACK i nowym odczytem RS485":d->legacy?"Nastawe pokojowa potwierdzono dwoma odczytami aktywnego celu eSTER":"Nastawe potwierdzono dwoma odczytami menu i metadanych ecoNET"):"Odczytano nowa nastawe, ale brak ACK polecenia"):"Zmiana niepotwierdzona. Nie ponowiono polecenia ani nie przywracano nastawy automatycznie");
     text(result,"verification_source",direct?(d->legacy?"RS485 ACK 221 + jeden nowy odczyt THERMOSTAT_PARAMETERS 220, niezmieniony tryb":"RS485 ACK zapisu + jeden nowy odczyt REMOTE_MENU 214 / komenda 4, count=1"):d->legacy?"ecoNET regParams / aktywny profil eSTER + limity editParams":"ecoNET rmParamsData + rmCurrentDataParamsEdits");
     if(active_room)text(result,"verification_source","RS485 ACK 221 + nastawa THERMOSTAT_PARAMETERS 220 i dwa rozne nowe odczyty aktywnego celu SENSOR_DATA 53, niezmieniony profil");

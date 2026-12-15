@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0-beta.72
+
+- ecoMAX860P3-O z ecoSTER 1.21.27: dodano odczyt rozszerzonej ramki 220 z 15 pozycjami na regulator zamiast wcześniejszego wariantu 12. Odczyt i konfiguracja obu ecoSTER-ów wracają do stanu zgodnego.
+- Zapis nastawy T2 używa teraz zweryfikowanego kroku 15 pozycji z odebranej ramki (nie stałego kroku 12), wymaga ACK oraz świeżego odczytu zwrotnego. Nieznany albo niepełny wariant nadal nie odblokowuje zapisu.
+
 ## 0.7.0-beta.71
 
 - Pasek postępu katalogu RS485 jest widoczny na każdym ekranie. Podczas pobierania zwykły raport JSON jest blokowany, a osobny eksport awaryjny oznacza plik jako niepełny.
