@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0-beta.69
+
+- Przyspieszono jednorazowe pobieranie katalogu RS485 dla nowo rozpoznanego sterownika. Parametry użytkownika i serwisowe pojawiają się po pełnym, zweryfikowanym odczycie bez długiej przerwy po aktualizacji.
+- Panel wyraźnie komunikuje pobieranie katalogu zamiast mylącego „Brak parametrów”.
+
 ## 0.7.0-beta.68
 
 - ecoMAX860P3-O i inne sterowniki z własnym katalogiem RS485: nastawy temperatury pokojowej są odczytywane oraz zapisywane osobno dla ecoSTER T1 i T2. Drugi regulator używa zweryfikowanego przesunięcia 12 parametrów protokołu, a wynik wymaga ACK i świeżego odczytu zwrotnego właściwego panelu.

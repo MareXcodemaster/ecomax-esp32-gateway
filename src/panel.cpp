@@ -1004,7 +1004,14 @@ bool rs_refresh(bool background) {
     if(!transport::enabled()) return fail(transport::conflict()?"Konflikt adresu ecoNET. Nadawanie RS485 wylaczone":"RS485 oczekuje na wolny adres przez 30 sekund");
     if(!native_identity || now()-native_identity_ms>30000) if(!rs_identify()) return false;
     if(pending())return true;
-    if(now()>=next_menu_poll) { rs_menu_refresh(); next_menu_poll=now()+6000; }
+    // A newly discovered controller has no verified menu until its complete
+    // catalogue is read. Keep normal refreshes conservative, but shorten the
+    // gap between bounded catalogue batches so the initial read does not leave
+    // the UI without its user/service parameters for nearly a minute.
+    if(now()>=next_menu_poll) {
+        rs_menu_refresh();
+        next_menu_poll=now()+(discovered_profile&&!discovered_profile_ready?2000:6000);
+    }
     if(pending())return true;
     transport::Reply reply;
     bool current_received=transport::request(84,nullptr,0,212,reply);

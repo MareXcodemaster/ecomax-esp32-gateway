@@ -105,6 +105,11 @@ try{
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
   await page.screenshot({path:`test-results/dhw-priority-${width}.png`});
   delete state.targets['rm:8'];await page.evaluate(()=>poll());assert.equal(await toggle.isDisabled(),true,'disappearing target disables old button');
+  state.menu=[];state.profile_status='ecoMAX: pobieranie własnego katalogu RS485';state.menu_read_error='Pobieranie katalogu RS485: etap 4/11, nazwy 56/198';
+  await page.evaluate(()=>poll());await page.evaluate(()=>selectView('service'));
+  assert.match(await page.locator('#service-catalog-status').innerText(),/pojawią się automatycznie/);
+  assert.match(await page.locator('#service-tree').innerText(),/Trwa pobieranie katalogu/);
+  delete state.profile_status;delete state.menu_read_error;
   const advanced={id:'rm:158',name:'Blokada kot\u0142a od termostatu',before:1,min:0,max:1,step:1,options:[{value:0,label:'Nie'},{value:1,label:'Tak'}],value_kind:'enum',risk:true,advanced:true,generic:true};
   state.targets['rm:158']=advanced;state.menu=[{index:158,name:advanced.name,advanced:true,in_structure:true,locked:false,write_enabled:true,write_id:advanced.id,metadata:{value:1},enum_text:'Tak'}];
   await page.evaluate(()=>poll());await page.evaluate(()=>selectView('service'));
