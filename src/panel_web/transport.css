@@ -2,6 +2,7 @@
 .transport-toolbar label{font-size:13px;font-weight:600}
 .transport-toolbar select{width:210px;max-width:100%;min-height:38px}
 .transport-toolbar .status{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.catalog-banner{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:-8px 0 16px;padding:12px 14px;border:1px solid #e5d3a7;border-left:4px solid #c78616;border-radius:4px;background:#fff9ec;color:#6d4d11}.catalog-banner div{display:grid;gap:3px;min-width:0}.catalog-banner strong{font-size:14px}.catalog-banner span{font-size:12px;line-height:1.45}.catalog-banner progress{flex:none;width:150px;accent-color:#c78616}
 #transport-dialog .check{align-items:flex-start}
 .esp-brand{display:flex;align-items:center;gap:9px;color:#34676a;height:50px}
 .esp-brand svg{width:35px;height:35px}
@@ -15,4 +16,4 @@
 #control-access:empty{display:none}
 .boiler-controls button{min-height:40px;white-space:normal}
 @media(max-width:480px){.boiler-controls>.actions{display:grid;grid-template-columns:1fr 1fr;width:100%}.boiler-controls button{justify-content:center}}
-@media(max-width:480px){.transport-toolbar{gap:8px}.transport-toolbar label{width:100%}.transport-toolbar select{flex:1;min-width:160px}}
+@media(max-width:480px){.transport-toolbar{gap:8px}.transport-toolbar label{width:100%}.transport-toolbar select{flex:1;min-width:160px}.catalog-banner{align-items:stretch;flex-direction:column;gap:8px;margin-top:-3px}.catalog-banner progress{width:100%}}

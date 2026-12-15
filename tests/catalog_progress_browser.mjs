@@ -25,10 +25,12 @@ const server=createServer(async(req,res)=>{
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:{})});
 try{
- const page=await browser.newPage({viewport:{width:390,height:844}});page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage({viewport:{width:390,height:844},acceptDownloads:true});page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://127.0.0.1:'+server.address().port+'/#service');
  await page.locator('#service-catalog-status').waitFor();
  await page.evaluate(()=>{clearInterval(espPollTimer);espPollTimer=null;});await page.waitForFunction(()=>!pollBusy);
+ await page.locator('#panel-tools summary').click();assert.equal(await page.locator('#export').isDisabled(),true);assert.equal(await page.locator('#export-emergency').isVisible(),true);assert.match(await page.locator('#catalog-banner').textContent(),/Etap 4 z 11/);
+ const emergency=page.waitForEvent('download');await page.locator('#export-emergency').click();await emergency;
  for(const kind of ['service','user']){
   await page.evaluate(kind=>selectView(kind),kind);
   state.menu_read_error='Pobieranie katalogu RS485: etap 4/11, nazwy 24/198';await page.evaluate(()=>poll());
@@ -38,5 +40,6 @@ try{
   state.menu_read_error='';state.profile_status='Katalog kompletny';await page.evaluate(()=>poll());
   assert.equal(await page.locator('#'+kind+'-catalog-status').isVisible(),false);
  }
+ assert.equal(await page.locator('#catalog-banner').isVisible(),false);assert.match(await page.locator('#transport-state').textContent(),/katalog gotowy/);assert.equal(await page.locator('#export').isEnabled(),true);assert.equal(await page.locator('#export-emergency').isVisible(),false);
  assert.deepEqual(errors,[]);console.log('PASS catalogue progress: empty user/service tree, changing progress, hidden after success, no setting writes');
 }finally{await browser.close();await new Promise(done=>server.close(done));}

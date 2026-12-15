@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0-beta.71
+
+- Pasek postępu katalogu RS485 jest widoczny na każdym ekranie. Podczas pobierania zwykły raport JSON jest blokowany, a osobny eksport awaryjny oznacza plik jako niepełny.
+
 ## 0.7.0-beta.70
 
 - ecoMAX860P3-O z modułem A 16.33.91.P1: dodano zweryfikowany zapis temperatury zadanej mieszacza 1 i 2 przez ich faktyczne pozycje menu RS485 (76 i 77). Każdy zapis wymaga ACK oraz nowego odczytu zwrotnego.
