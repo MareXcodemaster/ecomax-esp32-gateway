@@ -211,6 +211,7 @@ const Definition definitions[]={
     {"1280","Temperatura zadana kot\u0142a","tempCOSet","boilerTZ",0,70,88,1,false,true,"tempCO",0},
     {"1281","Temperatura zadana CWU","tempCWUSet","cwuTZ",47,35,65,1,false,true,"tempCWU",0},
     {"1287","Temperatura zadana mieszacza 1","mixerSetTemp1","mixer1TZ",62,40,65,1,false,true,"mixerTemp1",0},
+    {"1288","Temperatura zadana mieszacza 2","mixerSetTemp2","mixer2TZ",-1,20,80,1,false,true,"mixerTemp2",0},
     {"STER_TEMP_DAY_1","Temperatura pokojowa dzienna","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",2},
     {"STER_TEMP_NIGHT_1","Temperatura pokojowa nocna","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",3},
     {"STER_TEMP_SET_PARTY_1","Temperatura zadana dla trybu Party","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",5},
@@ -221,6 +222,18 @@ const Definition definitions[]={
     {"STER_TEMP_SET_SUMMER_2","Temperatura zadana dla trybu Wakacje","ecoSterSetTemp2","",-1,10,35,0.1,true,true,"ecoSterTemp2",6}
 };
 const Definition *definition(const char *id) { for(auto &d:definitions) if(!strcmp(id,d.id)) return &d; return nullptr; }
+// The P3 remote-menu catalogue deliberately omits the two live setpoints from
+// its visible tree. Their IDs cannot be inferred merely from a model name;
+// these indices are enabled only for the captured controller/firmware and a
+// complete, matching RS485 catalogue.
+int discovered_mixer_menu_index(const Definition *d) {
+    if(!d||!discovered_profile||strcmp(str(get(get(raw,"sysParams"),"controllerID")),"ecoMAX860P3-O")||
+       strcmp(str(get(get(raw,"sysParams"),"moduleASoftVer")),"16.33.91.P1")) return -1;
+    if(!strcmp(d->id,"1287")) return 76;
+    if(!strcmp(d->id,"1288")) return 77;
+    return -1;
+}
+int temperature_menu_index(const Definition *d) { return discovered_profile?discovered_mixer_menu_index(d):(d?d->index:-1); }
 bool equal(double a,double b) { return std::isfinite(a)&&std::isfinite(b)&&fabs(a-b)<0.0001; }
 bool aligned(double value,const Definition *d) { return d&&std::isfinite(value)&&equal(value/d->step,round(value/d->step)); }
 std::string wire_value(double value) { char out[32]; snprintf(out,sizeof(out),"%.9g",value); return out; }
@@ -916,7 +929,24 @@ bool rs_menu_point(unsigned index) {
     native_menu_row_ms[index]=now(); return true;
 }
 J *rs_menu_temperature_target(const char *id) {
-    auto *d=definition(id); if(discovered_profile||!d||d->legacy) return nullptr;
+    auto *d=definition(id); if(!d||d->legacy) return nullptr;
+    if(discovered_profile) {
+        int index=discovered_mixer_menu_index(d); if(index<0||!discovered_profile_ready||index>=menu_count()||
+           !native_menu_row_ms[index]||now()-native_menu_row_ms[index]>20000)return nullptr;
+        auto *meta=item(body("rmParamsData"),index);
+        if(strcmp(str(item(body("rmParamsNames"),index)),d->name)||num(get(meta,"index"))!=index||
+           !cJSON_IsTrue(get(meta,"edit"))||num(get(meta,"unit"))!=1||num(get(meta,"mult"))!=1||num(get(meta,"offset"))!=0)return nullptr;
+        double before=num(get(meta,"value")),low=num(get(meta,"minv")),high=num(get(meta,"maxv"));
+        if(!std::isfinite(before)||!std::isfinite(low)||!std::isfinite(high)||low>high||before<low||before>high||low<d->low||high>d->high)return nullptr;
+        Owned sensor{boiler::snapshot()}; if(!cJSON_IsTrue(get(sensor.p,"fresh"))||!controller_profile::modules_match(get(raw,"sysParams"),sensor.p))return nullptr;
+        J *mixer=nullptr,*row; int mixer_index=!strcmp(id,"1287")?0:1;
+        cJSON_ArrayForEach(row,get(sensor.p,"mixers")) if(num(get(row,"index"))==mixer_index)mixer=row;
+        if(!mixer)return nullptr;
+        double effective=num(get(mixer,"target_temp")); if(!std::isfinite(effective))return nullptr;
+        auto *target=cJSON_CreateObject(); text(target,"id",id); text(target,"name",d->name); number(target,"before",before); number(target,"min",low); number(target,"max",high); number(target,"step",1);
+        number(target,"menu_index",index); text(target,"measured_key",d->measured); text(target,"transport","rs485"); number(target,"effective",effective); number(target,"difference",before-effective); number(target,"parameter_sample_ms",native_menu_row_ms[index]); flag(target,"write_ready",true); return target;
+    }
+    if(d->index<0)return nullptr;
     std::string key="rm:"+std::to_string(d->index); Owned point{generic_target(key.c_str())}; if(!point.p) return nullptr;
     if(strcmp(str(get(point.p,"name")),d->name)||num(get(point.p,"wire_unit"))!=1||num(get(point.p,"wire_mult"))!=1||num(get(point.p,"wire_offset"))!=0||num(get(point.p,"min"))<d->low||num(get(point.p,"max"))>d->high||num(get(point.p,"step"))!=d->step) return nullptr;
     Owned sensor{boiler::snapshot()}; if(!cJSON_IsTrue(get(sensor.p,"fresh"))) return nullptr;
@@ -931,11 +961,11 @@ J *rs_menu_temperature_target(const char *id) {
     number(target,"parameter_sample_ms",native_menu_row_ms[d->index]); flag(target,"write_ready",true); return target;
 }
 void publish_selected(const char *id,const J *target) {
-    auto *d=definition(id); int index=d&&!d->legacy?d->index:static_cast<int>(num(get(target,"menu_index"),-1));
+    auto *d=definition(id); int index=d&&!d->legacy?temperature_menu_index(d):static_cast<int>(num(get(target,"menu_index"),-1));
     Lock lock; copy(get(data,"targets"),id,target);
     if(index>=0&&index<menu_count()) {
         std::string alias="rm:"+std::to_string(index); Owned generic{generic_target(alias.c_str())}; if(generic.p) copy(get(data,"targets"),alias.c_str(),generic.p);
-        for(auto &entry:definitions) if(!entry.legacy&&entry.index==index) { Owned native{rs_menu_temperature_target(entry.id)}; if(native.p) copy(get(data,"targets"),entry.id,native.p); }
+        for(auto &entry:definitions) if(!entry.legacy&&temperature_menu_index(&entry)==index) { Owned native{rs_menu_temperature_target(entry.id)}; if(native.p) copy(get(data,"targets"),entry.id,native.p); }
     }
     const char *row_id=!strncmp(id,"legacy:",7)?id+7:id;
     J *row; cJSON_ArrayForEach(row,get(data,"menu")) if(index>=0?num(get(row,"index"),-1)==index:!strcmp(str(get(row,"index")),row_id)) {
@@ -969,14 +999,14 @@ bool rs_inspect_temperature(const char *id,J *&out) {
             }
         }
     }
-    else { if(!rs_menu_catalog(true))return fail(native_menu_error.empty()?"Brak potwierdzenia katalogu RS485":native_menu_error.c_str()); if(!rs_menu_point(d->index)) return false; out=rs_menu_temperature_target(id); }
+    else { int index=temperature_menu_index(d); if(!rs_menu_catalog(true))return fail(native_menu_error.empty()?"Brak potwierdzenia katalogu RS485":native_menu_error.c_str()); if(index<0||!rs_menu_point(index)) return false; out=rs_menu_temperature_target(id); }
     if(!out) { if(error_text.empty())fail("Brak zgodnego odczytu nastawy RS485");return false; }
     error_text.clear();
     publish_selected(id,out); return true;
 }
 J *rs_temperature_readback(const char *id,const J *baseline) {
     auto *d=definition(id); if(!d) return nullptr;
-    if(!d->legacy) { if(!rs_menu_point(d->index)) return nullptr; return rs_menu_temperature_target(id); }
+    if(!d->legacy) { int index=temperature_menu_index(d); if(index<0||!rs_menu_point(index)) return nullptr; return rs_menu_temperature_target(id); }
     int slot=room_slot(id); if(slot<0||!rs_room_refresh()||native_room.slots!=3||slot>=static_cast<int>(native_room.slots)||plum::thermostat_empty_cache(native_room,slot)) return nullptr;
     Owned sensor{boiler::snapshot()};
     bool compatible=discovered_profile?(discovered_profile_ready&&controller_profile::modules_match(get(raw,"sysParams"),sensor.p)):
@@ -1051,6 +1081,7 @@ bool rs_refresh(bool background) {
     auto *targets=cJSON_CreateObject(), *errors=cJSON_CreateObject();
     for(auto &d:definitions) {
         auto *v=rs_target(d.id);
+        if(!v&&!d.legacy&&discovered_profile)v=rs_menu_temperature_target(d.id);
         if(v) {
             Owned writable{d.legacy?nullptr:rs_menu_temperature_target(d.id)}; bool ready=d.legacy||writable.p;
             flag(v,"write_ready",ready); if(!ready)text(v,"write_error",discovered_profile?"Zmień tę nastawę w Parametrach użytkownika lub serwisowych":native_menu_error.empty()?"Brak zweryfikowanego odczytu pozycji menu":native_menu_error);
@@ -1391,6 +1422,10 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
             unsigned encoded=static_cast<unsigned>(std::lround(value*10));
             uint8_t payload[]={static_cast<uint8_t>(num(get(current,"wire_index"))),static_cast<uint8_t>(encoded),static_cast<uint8_t>(encoded>>8)};
             ack=transport::request(93,payload,sizeof(payload),221,reply)&&reply.length==10;
+        } else if(discovered_mixer_menu_index(d)>=0) {
+            int index=discovered_mixer_menu_index(d);
+            uint8_t payload[]={1,0,4,static_cast<uint8_t>(index),5,static_cast<uint8_t>(value)};
+            ack=transport::request(87,payload,sizeof(payload),215,reply)&&reply.length==10;
         } else if(!strcmp(id.c_str(),"1287")) {
             uint8_t payload[]={0,0,static_cast<uint8_t>(value)};
             ack=transport::request(52,payload,sizeof(payload),180,reply)&&reply.length==10;

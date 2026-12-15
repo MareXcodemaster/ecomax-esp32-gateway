@@ -41,11 +41,12 @@ test('input resumes live defaults after stale connection recovers',()=>{
  assert.equal(reconcileDraft(stale,43,true).value,'43');
 });
 test('mixer and room tiles route to actual setpoints, never measured temperatures',()=>{
- assert.equal(targetIdForTile('mixerTemp1',{}),'1287');
+ assert.equal(targetIdForTile('mixerTemp1',{targets:{1287:{write_ready:true}}}),'1287');
  assert.equal(targetIdForTile('ecoSterTemp1',{curr:{ecoSterMode1:2}}),'STER_TEMP_DAY_1');
  assert.equal(targetIdForTile('ecoSterTemp1',{curr:{ecoSterMode1:1}}),'STER_TEMP_NIGHT_1');
  assert.equal(targetIdForTile('ecoSterTemp1',{curr:{ecoSterMode1:5}}),'legacy:STER_TEMP_SET_PARTY_1');
- assert.equal(targetIdForTile('mixerTemp2',{}),null);
+assert.equal(targetIdForTile('mixerTemp2',{}),null);
+assert.equal(targetIdForTile('mixerTemp2',{targets:{1288:{write_ready:true}}}),'1288');
 });
 test('menu editing needs an explicit enabled write ID',()=>{
  assert.equal(writeIdForEntry({write_enabled:true,write_id:'1287'}),'1287');

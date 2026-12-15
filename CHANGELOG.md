@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0-beta.70
+
+- ecoMAX860P3-O z modułem A 16.33.91.P1: dodano zweryfikowany zapis temperatury zadanej mieszacza 1 i 2 przez ich faktyczne pozycje menu RS485 (76 i 77). Każdy zapis wymaga ACK oraz nowego odczytu zwrotnego.
+
 ## 0.7.0-beta.69
 
 - Przyspieszono jednorazowe pobieranie katalogu RS485 dla nowo rozpoznanego sterownika. Parametry użytkownika i serwisowe pojawiają się po pełnym, zweryfikowanym odczycie bez długiej przerwy po aktualizacji.
