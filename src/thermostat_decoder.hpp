@@ -24,6 +24,36 @@ struct ThermostatSettings {
     ThermostatValue profile;
     ThermostatValue values[8][thermostat_parameters]{};
 };
+// ecoMAX can keep broadcasting live temperatures while returning an unavailable
+// parameter cache. A 93 write can leave a day setpoint in this cache without
+// reaching the thermostat; zero limits must never authorize another write.
+inline bool thermostat_empty_cache(const ThermostatSettings &settings,unsigned slot) {
+    if(slot>=settings.slots||slot>=8)return false;
+    const auto &v=settings.values[slot];
+    if(!v[0].present||v[0].value!=0||v[0].low!=0||v[0].high!=255)return false;
+    for(unsigned i=1;i<thermostat_parameters;++i) {
+        if(!v[i].present||v[i].low||v[i].high)return false;
+        if(v[i].value&&(i!=9||v[i].value<100||v[i].value>350))return false;
+    }
+    return true;
+}
+// A cached parameter echo is not evidence that an active room target changed.
+constexpr uint64_t thermostat_readback_timeout_ms=45000;
+struct ThermostatReadback {
+    unsigned matched=0;
+    uint64_t parameter_ms=0,sensor_ms=0;
+    void reset(){matched=0;parameter_ms=sensor_ms=0;}
+    unsigned observe(bool active,double requested,double stored,double effective,
+                     uint64_t parameter_sample,uint64_t sensor_sample,uint64_t sent) {
+        if(!std::isfinite(requested)||!std::isfinite(stored)||std::fabs(stored-requested)>=0.0001||
+           parameter_sample<=sent||(active&&(!std::isfinite(effective)||
+           std::fabs(effective-requested)>=0.0001||sensor_sample<=sent))) {reset();return 0;}
+        if(parameter_sample>parameter_ms&&(!active||sensor_sample>sensor_ms)) {
+            ++matched;parameter_ms=parameter_sample;sensor_ms=sensor_sample;
+        }
+        return matched;
+    }
+};
 enum class ThermostatSync { invalid, pending, ready };
 inline ThermostatSync thermostat_sync(const ThermostatSettings &settings,unsigned slot,double mode,double target,double measured) {
     if(slot>=settings.slots||slot>=8||!std::isfinite(mode)||mode<0||mode>7||std::floor(mode)!=mode||
@@ -51,9 +81,13 @@ inline bool decode_thermostats(const uint8_t *data, size_t size, ThermostatSetti
     ThermostatSettings next; next.slots=slots;
     if(!triple(data+3,1,false,next.profile)) return false;
     size_t at=6;
-    for(unsigned slot=0;slot<slots;++slot) for(unsigned i=0;i<thermostat_parameters;++i) {
-        if(!triple(data+at,thermostat_sizes[i],i==0,next.values[slot][i])) return false;
-        at+=thermostat_sizes[i]*3;
+    for(unsigned slot=0;slot<slots;++slot) {
+        bool valid=true;
+        for(unsigned i=0;i<thermostat_parameters;++i) {
+            if(!triple(data+at,thermostat_sizes[i],i==0,next.values[slot][i]))valid=false;
+            at+=thermostat_sizes[i]*3;
+        }
+        if(!valid&&!thermostat_empty_cache(next,slot))return false;
     }
     out=next; return true;
 }

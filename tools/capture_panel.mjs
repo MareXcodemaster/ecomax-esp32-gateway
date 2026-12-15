@@ -434,6 +434,15 @@ try {
   assert.equal(await page.locator('.return-flow').evaluate(el=>getComputedStyle(el).animationPlayState),'running');
   assert.equal(await page.locator('#pump-week button').count(),336);
   await screenshot('18-pompka-cwu');
+  pump.diagnostics={desired_on:true,sequence:2,capacity:96,events:[
+   {sequence:1,epoch:now-120,kind:'command',desired_on:true,on:false,temperature:45.1,reason:'CWU powyzej progu wlaczenia',lower:40,upper:45},
+   {sequence:2,epoch:now-119,kind:'confirmed',desired_on:true,on:true,temperature:45.1,reason:'CWU powyzej progu wlaczenia',lower:40,upper:45}
+  ]};
+  await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-history summary').click();
+  await page.locator('#pump-events li').first().waitFor();await page.locator('#pump-history').scrollIntoViewIfNeeded();
+  await screenshot('27-historia-pompki');await page.locator('#pump-history summary').click();
+  delete pump.diagnostics;await page.evaluate(()=>window.scrollTo(0,0));
+
   pump.mode=2;pump.reason='Wlaczenie reczne';await page.evaluate(()=>EcoCwuPump.refresh(true));
   await page.locator('#pump-manual-controls').waitFor();
   assert.equal(await page.locator('#pump-start').isVisible(),true);assert.equal(await page.locator('#pump-stop').isVisible(),true);
@@ -529,7 +538,7 @@ try {
   await page.locator('#esp-login').waitFor({state:'visible'});
   assert.equal(await tools.getAttribute('open'),null,'logout closes tools and shows login');
   assert.deepEqual(requests.filter(([method]) => method !== 'GET'), [['POST', '/api/panel/clock'],['POST', '/api/panel/clock'],['POST','/api/logout']]);
-  console.log(`PASS twenty panel screenshots for ${version}: fresh feeder ON/OFF/unknown animation, reduced motion and phone fit; CWU automatic schedule and manual switches, continuous water stream, advanced footer navigation/code label, fuel calibration, advanced menu, memory/device parameters, JSON export dialog, five Wi-Fi bars, collapsed diagnostics, direct Wi-Fi scan/save/unknown outcome, schema fresh/stale/pumps, background decoded, named tools, logout last, ordering persisted/reset, pellet states, charts nonblank, 320/390/1280px fit.`);
+  console.log(`PASS panel screenshots for ${version}: fresh feeder ON/OFF/unknown animation, reduced motion and phone fit; CWU automatic schedule and manual switches, continuous water stream, advanced footer navigation/code label, fuel calibration, advanced menu, memory/device parameters, JSON export dialog, five Wi-Fi bars, collapsed diagnostics, direct Wi-Fi scan/save/unknown outcome, schema fresh/stale/pumps, background decoded, named tools, logout last, ordering persisted/reset, pellet states, charts nonblank, 320/390/1280px fit.`);
 } finally {
   await browser.close();
   await new Promise(done => server.close(done));

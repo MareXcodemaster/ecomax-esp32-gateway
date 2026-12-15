@@ -66,6 +66,7 @@ extern "C" void app_main() {
     updates::start();
     panel::activate();
     tailnet::activate();
+    api::activate();
     runtime_stats::sample(runtime_stats::Task::main,8192);
     runtime_stats::stopped(runtime_stats::Task::main);
     // Periodic persistence belongs to the archive worker; return the boot stack.

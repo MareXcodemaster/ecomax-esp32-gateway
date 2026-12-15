@@ -100,3 +100,9 @@ test('firmware checks fixed GitHub stable endpoint, TLS, digest and project befo
  const api=fs.readFileSync(path.join(__dirname,'../src/api.cpp'),'utf8');
  assert.match(api,/updates::FlashGuard flash_guard/);assert.match(api,/if\(updates::installing\(\)\)/);
 });
+test('a full bounded beta page window still uses its newest valid release',()=>{
+ const backend=fs.readFileSync(path.join(__dirname,'../src/updates.cpp'),'utf8');
+ assert.doesNotMatch(backend,/if\(!pages\.complete\)return -3/);
+ assert.match(backend,/if\(!pages\.found\)return 404/);
+ assert.match(backend,/value=pages\.best;return 200/);
+});

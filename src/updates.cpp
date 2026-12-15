@@ -94,8 +94,9 @@ static int latest(Candidate &value,bool beta){
         char url[160];snprintf(url,sizeof(url),"https://api.github.com/repos/MareXcodemaster/ecomax-esp32-gateway/releases?per_page=%u&page=%u",pages.page_size,pages.page);
         int code=release_page(url,value,&pages);if(code!=200)return code;
     }
-    // GitHub's first page is not a guaranteed semantic-version ordering.
-    if(!pages.complete)return -3;
+    // GitHub's first page is not a guaranteed semantic-version ordering. Scan
+    // a bounded recent window, but do not turn a long release history into a
+    // false network error once that window is full.
     if(!pages.found)return 404;
     value=pages.best;return 200;
 }

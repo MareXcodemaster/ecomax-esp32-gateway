@@ -39,6 +39,22 @@
 
 namespace api {
 static httpd_handle_t server;
+static std::atomic<bool> ready{false};
+// Boot assertions use loopback. Keep phones, websocket reconnects and asset
+// downloads out of the single HTTP worker until those assertions have passed.
+static esp_err_t open_session(httpd_handle_t, int socket) {
+    if(ready.load()) return ESP_OK;
+    sockaddr_storage peer{}; socklen_t size=sizeof(peer);
+    if(getpeername(socket,reinterpret_cast<sockaddr *>(&peer),&size)!=0) return ESP_FAIL;
+    uint32_t ipv4=0;
+    if(peer.ss_family==AF_INET) ipv4=ntohl(reinterpret_cast<sockaddr_in *>(&peer)->sin_addr.s_addr);
+    else if(peer.ss_family==AF_INET6) {
+        const auto *bytes=reinterpret_cast<const uint8_t *>(&reinterpret_cast<sockaddr_in6 *>(&peer)->sin6_addr);
+        ipv4=tailnet_guard::mapped_ipv4(bytes,16);
+    }
+    return ipv4==0x7f000001u?ESP_OK:ESP_FAIL;
+}
+void activate() { ready.store(true); }
 static char expected_auth[96];
 static char panel_csrf[33];
 static std::atomic<bool> push_pending{false};
@@ -267,6 +283,7 @@ static esp_err_t panel_command(httpd_req_t *req) {
     }
     const char *kind=!strcmp(req->uri,"/api/write/save")?"save":!strcmp(req->uri,"/api/rs485/probe")?"rs_probe":!strcmp(req->uri,"/api/transport")?"transport":!strcmp(req->uri,"/api/connect")?"connect":!strcmp(req->uri,"/api/scan")?"scan":!strcmp(req->uri,"/api/refresh")?"refresh":!strcmp(req->uri,"/api/control/prepare")?"control_prepare":!strcmp(req->uri,"/api/control/execute")?"control_execute":!strcmp(req->uri,"/api/write/prepare")?"prepare":"execute";
     if(!strcmp(req->uri,"/api/pellet/calibrate"))kind="pellet_calibrate";
+    if(!strcmp(req->uri,"/api/service/action"))kind="service_action";
     if(!strcmp(req->uri,"/api/compatibility/scan"))kind="compatibility";
     int slot=cookie_session(req); std::string error;
     auto *response=panel::submit(kind,payload,slot>=0?sessions[slot].digest:"basic",error); cJSON_Delete(payload);
@@ -448,7 +465,7 @@ static esp_err_t update_status(httpd_req_t *req) {
 }
 static esp_err_t pump_status(httpd_req_t *req){
     if(!authorize(req))return ESP_OK;
-    return json(req,cwu_pump::snapshot());
+    return json(req,cwu_pump::snapshot(query_number(req,"history",0)==1));
 }
 static esp_err_t tailnet_status(httpd_req_t *req){
     if(!authorize(req))return ESP_OK;
@@ -594,6 +611,7 @@ void start() {
     config.max_uri_handlers = 64; config.max_open_sockets = 8; config.lru_purge_enable = true;
     config.uri_match_fn=httpd_uri_match_wildcard;
     config.recv_wait_timeout = 5; config.send_wait_timeout = 12;
+    config.open_fn=open_session;
     ESP_ERROR_CHECK(httpd_start(&server, &config));
     auto add = [](const char *uri, httpd_method_t method, esp_err_t (*fn)(httpd_req_t *), bool ws = false) {
         httpd_uri_t entry{}; entry.uri = uri; entry.method = method; entry.handler = fn; entry.is_websocket = ws;
@@ -618,6 +636,7 @@ void start() {
     add("/api/state",HTTP_GET,panel_state); add("/api/export",HTTP_GET,panel_state); add("/api/session",HTTP_GET,panel_session);
     add("/api/compatibility",HTTP_GET,compatibility_state);add("/api/compatibility/scan",HTTP_POST,panel_command);
     add("/api/pellet/calibrate",HTTP_POST,panel_command);
+    add("/api/service/action",HTTP_POST,panel_command);
     add("/api/job",HTTP_GET,panel_job);
     add("/api/boiler-clock",HTTP_POST,panel_command);
     add("/api/sampling",HTTP_POST,panel_command);

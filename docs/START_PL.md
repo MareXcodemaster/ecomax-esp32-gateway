@@ -4,7 +4,7 @@
 
 **Pierwszy raz z ESP? Zacznij od [prostej instrukcji w 7 krokach](SZYBKI_START.md).**
 
-**Oprogramowanie: 0.7.0-beta.62. Instrukcja: wydanie beta.62, 29.11.2026.**
+**Oprogramowanie: 0.7.0-beta.68. Instrukcja: wydanie beta.62, 29.11.2026.**
 
 Projekt pozwala obsługiwać zgodny regulator kotła z telefonu, tabletu lub
 komputera w domowej sieci. ESP32 odbiera dane i udostępnia własny panel.
@@ -228,7 +228,7 @@ Po zapisie ESP przełączy sieć. Połącz telefon z nową siecią i otwórz pon
 `piec.local` lub własną nazwę ESP. W razie błędnego hasła pozostaje sieć Piec-Setup.
 Zmiana nie wymaga diagnostyki ani kasowania pamięci.
 
-![Zmiana sieci bez wychodzenia z panelu: wyszukiwanie i wybór Wi-Fi](images/panel/0.7.0-beta.62/11-zmiana-wifi.png)
+![Zmiana sieci bez wychodzenia z panelu: wyszukiwanie i wybór Wi-Fi](images/panel/0.7.0-beta.68/11-zmiana-wifi.png)
 
 **Montaż i zasięg:** moduł można umieścić na szynie DIN 35 mm w odpowiedniej
 szafce automatyki, a antenę wyprowadzić poza metalową obudowę. Wariant -U
@@ -330,7 +330,7 @@ Polecenia oraz ich odpowiedzi zaobserwowano na fizycznym panelu;
 nie przeprowadzono jeszcze niezaleznej proby wysylki obu punktow z ESP.
 
 - **100%** potwierdzaj przy rzeczywiscie pelnym zasobniku.
-- **0%** potwierdzaj dopiero przy rzeczywiscie pustym zasobniku.
+- **0%** potwierdzaj przy osiagnieciu przyjetego minimalnego poziomu pelletu.
 - Nie naciskaj obu po kolei przy tej samej ilosci pelletu.
   To zafalszuje kalibracje. Ponowne 100% nie odtwarza poprzednich danych.
 - Odpowiedz ACK oznacza przyjecie polecenia, nie dowod poprawnosci
@@ -466,3 +466,5 @@ zawiera haseł ani UID kotła. Pomaga przygotować obsługę nowego wariantu,
 ale nie włącza niezweryfikowanych zapisów.
 
 **[Instrukcja raportu i znaczenie komunikatów](ZGODNOSC.md#inny-kocioł-lub-blokada-zapisu--raport-zgodności)**
+
+W zakladce Pellet jest instrukcja kalibracji wedlug HKS Lazar, z linkiem do instrukcji ecoMAX860P3-LZ TOUCH (str. 16, pkt 8.22). Zielony komunikat po przyjeciu punktu znika po 6 sekundach; nie oznacza zakonczenia calej kalibracji.

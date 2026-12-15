@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {readFile,mkdir} from 'node:fs/promises';
 import {resolve,sep,extname} from 'node:path';
 import {chromium} from 'playwright';
-const root=resolve('src/panel_web'),writes=[],points=[],errors=[];
+const root=resolve('src/panel_web'),writes=[],points=[],services=[],errors=[];
 const target={name:'CWU DEMO',before:40,effective:40,min:35,max:65,step:1,measured_key:'tempCWU',write_ready:true};
 const state={version:'0.7.0-beta.47',csrf:'demo',fresh:true,connected:true,busy:false,error:'',targets_fresh:true,write_transport:'rs485',requires_configuration:false,
  system:{controllerID:'ecoMAX DEMO'},values:{},names:{},menu:[],enums:{},units:[],structure:[],category_names:[],tiles:[],endpoints:{},versions:{},tests:[],
@@ -29,6 +29,10 @@ const server=createServer(async(req,res)=>{
    const chunks=[];for await(const c of req)chunks.push(c);const payload=JSON.parse(Buffer.concat(chunks));points.push(payload);
    assert.equal(payload.physical_level_confirmed,true);assert.equal(payload.confirm,true);
    job={id:'point-'+points.length,kind:'pellet_calibrate',status:'done',result:{state:'acknowledged',calibration_complete:false,message:'Przyjeto punkt DEMO'}};value={job};
+  }else if(url.pathname==='/api/service/action'){
+   const chunks=[];for await(const c of req)chunks.push(c);const payload=JSON.parse(Buffer.concat(chunks));services.push(payload);
+   assert.deepEqual(payload,{action:'reset_counters',confirm:true,reset_confirmed:true});
+   job={id:'service-'+services.length,kind:'service_action',status:'done',result:{state:'acknowledged',counters_verified:false,message:'Przyjeto polecenie DEMO'}};value={job};
   }else if(url.pathname==='/api/job')value={job,busy:false};
   res.writeHead(value?200:404,{'Content-Type':'application/json'}).end(JSON.stringify(value||{error:'DEMO: disabled'}));return;
  }
@@ -118,11 +122,18 @@ try{
   await page.screenshot({path:`test-results/advanced-menu-${width}.png`});
   state.menu=[];delete state.targets['rm:158'];
   state.pellet={fresh:true,level_percent:68,boiler_calibration_available:true};await page.evaluate(()=>poll());await page.evaluate(()=>selectView('pellet'));
+  const guide=page.locator('#pellet-manufacturer-guide');assert.equal(await guide.isVisible(),true);
+  assert.match(await guide.innerText(),/przyjęte minimum/);
+  assert.equal(await guide.locator('a').first().getAttribute('href'),'https://www.hkslazar.pl/file/download/555/996/#page=16');
+  await guide.screenshot({path:`test-results/pellet-guide-${width}.png`});
   await page.locator('#pellet-full').click();assert.equal(await page.locator('#pellet-point-submit').isDisabled(),true);
   await page.locator('#pellet-point-confirm').check();await page.locator('#pellet-point-submit').click();
   await page.waitForFunction(()=>!document.querySelector('#pellet-point-dialog').open);
+  assert.match(await page.locator('#notice').getAttribute('class'),/success/);
+  assert.equal(await page.locator('#notice').evaluate(el=>getComputedStyle(el).color),'rgb(23, 107, 63)');
+  await page.locator('#notice').screenshot({path:`test-results/pellet-success-${width}.png`});
   assert.equal(points.at(-1).point,100);const count=points.length;
-  await page.locator('#pellet-empty').click();await page.locator('#pellet-point-cancel').click();assert.equal(points.length,count);
+  await page.locator('#pellet-empty').click();assert.match(await page.locator('#pellet-point-label').textContent(),/minimalny poziom/);await page.locator('#pellet-point-cancel').click();assert.equal(points.length,count);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
   state.pellet.boiler_calibration_available=false;await page.evaluate(()=>poll());assert.equal(await page.locator('#pellet-full').isDisabled(),true);
   const beforeCal=writes.length,pointsBeforeCal=points.length;
@@ -137,6 +148,69 @@ try{
   assert.equal(await page.locator('[data-member=fuelLevel] .tile-value').textContent(),'0 %');
   assert.equal(writes.length,beforeCal);assert.equal(points.length,pointsBeforeCal,'rendering CAL never sends a command');
   state.pellet.level_calibrating=false;state.pellet.level_percent=0;
+  // Missing parameters do not erase live readings or expose fake editable
+  // zeros. A recovered table automatically restores room-temperature editing.
+  const roomId='STER_TEMP_DAY_1',nightId='STER_TEMP_NIGHT_1';
+  state.curr.ecoSterTemp1=22.84;state.curr.ecoSterSetTemp1=22.8;
+  state.menu=[roomId,nightId].map(index=>({index,name:index===roomId?'Temperatura zadana dzienna':'Temperatura zadana nocna',
+   category:'ecoSTER T1',in_structure:true,read_available:false,read_status:'Kociol nie przekazal nastaw ecoSTER',
+   source:'RS485_THERMOSTAT_PARAMETERS_220',write_enabled:false,metadata:{}}));
+  const beforeRoomRecovery=writes.length;
+  await page.evaluate(()=>poll());await page.evaluate(()=>selectView('live'));
+  const roomTile=page.locator('[data-member=ecoSterTemp1]'),roomWarning=roomTile.locator('.thermostat-warning');
+  assert.equal(await roomWarning.isVisible(),true);
+  assert.match(await roomWarning.getAttribute('aria-label'),/Brak pełnych nastaw/);
+  await roomWarning.click();assert.match(await page.locator('#parameter-description').textContent(),/uruchom go ponownie/);
+  await page.locator('#parameter-close').click();
+  assert.equal(writes.length,beforeRoomRecovery,'warning only explains the problem, no command');
+  await roomTile.screenshot({path:`test-results/ecoster-warning-${width}.png`});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.evaluate(()=>poll());await page.evaluate(()=>selectView('user'));
+  await page.locator('#user-tree summary').filter({hasText:'ecoSTER T1'}).click();
+  for(const id of [roomId,nightId]) {
+   const row=page.locator(`[data-index="${id}"]`);
+   assert.match(await row.locator('.param-value').textContent(),/nie przekazal/);
+   assert.equal(await row.locator('[data-write-id]').count(),0);
+  }
+  assert.equal(writes.length,beforeRoomRecovery);
+  state.targets[roomId]={id:roomId,name:'Temperatura pokojowa dzienna',before:22.8,effective:22.8,min:10,max:35,step:0.1,
+   legacy:true,active_profile:true,profile_mode:2,profile_raw:2,wire_index:10,parameter_count:12,
+   measured_key:'ecoSterTemp1',write_ready:true};
+  state.menu=[{index:roomId,name:'Temperatura zadana dzienna',category:'ecoSTER T1',source:'RS485_THERMOSTAT_PARAMETERS_220',
+   in_structure:true,read_available:true,write_enabled:true,write_id:roomId,metadata:{value:22.8,minv:10,maxv:35}},
+   {index:nightId,name:'Temperatura zadana nocna',category:'ecoSTER T1',source:'RS485_THERMOSTAT_PARAMETERS_220',
+   in_structure:true,read_available:false,read_status:'Kociol nie przekazal nastaw ecoSTER',write_enabled:false,metadata:{}}];
+  state.menu[1].read_available=true;await page.evaluate(()=>poll());await page.evaluate(()=>selectView('live'));
+  assert.equal(await roomWarning.isVisible(),false,'warning clears after the full table returns');
+  state.fresh=false;await page.evaluate(()=>poll());
+  assert.equal(await roomWarning.isVisible(),true);assert.match(await roomWarning.getAttribute('aria-label'),/Brak aktualnego odczytu/);
+  assert.match(await roomTile.locator('[data-reading=actual]').textContent(),/---/);
+  state.fresh=true;state.curr.ecoSterTemp1=null;await page.evaluate(()=>poll());
+  assert.equal(await roomWarning.isVisible(),true,'missing room reading warns even while boiler data is fresh');
+  state.curr.ecoSterTemp1=22.84;await page.evaluate(()=>poll());assert.equal(await roomWarning.isVisible(),false);
+  state.menu[1].read_available=false;
+  await page.evaluate(()=>poll());await page.evaluate(()=>selectView('user'));
+  const roomSummary=page.locator('#user-tree summary').filter({hasText:'ecoSTER T1'});
+  if(!await roomSummary.evaluate(el=>el.parentElement.open))await roomSummary.click();
+  const dayRow=page.locator(`[data-index="${roomId}"]`),nightRow=page.locator(`[data-index="${nightId}"]`);
+  assert.match(await dayRow.locator('.param-value').textContent(),/22,8/);
+  assert.match(await nightRow.locator('.param-value').textContent(),/nie przekazal/);
+  assert.equal(await nightRow.locator('[data-write-id]').count(),0);
+  await dayRow.locator('button').click();await page.locator('#temperature-value').fill('23');
+  await page.locator('#temperature-form [type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#temperature-dialog').open);
+  assert.equal(writes.at(-1).id,roomId);assert.equal(writes.at(-1).value,23);
+  const servicesBefore=services.length;
+  state.service_actions={reset_counters:true,clear_alarms:false};await page.evaluate(()=>poll());await page.evaluate(()=>selectView('advanced'));
+  await page.locator('#reset-counters').click();assert.equal(await page.locator('#reset-counters-submit').isDisabled(),true);
+  await page.locator('#reset-counters-cancel').click();assert.equal(services.length,servicesBefore,'cancel sends no service command');
+  await page.locator('#reset-counters').click();await page.locator('#reset-counters-confirm').check();
+  state.service_actions.reset_counters=false;await page.evaluate(()=>poll());assert.equal(await page.locator('#reset-counters-submit').isDisabled(),true,'stale/unavailable connection invalidates confirmation');
+  state.service_actions.reset_counters=true;await page.evaluate(()=>poll());await page.locator('#reset-counters-submit').click();
+  await page.waitForFunction(()=>!document.querySelector('#reset-counters-dialog').open);assert.equal(services.length,servicesBefore+1);
+  assert.equal(await page.getByRole('button',{name:'Kasuj alarmy',exact:true}).isDisabled(),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.screenshot({path:`test-results/service-actions-${width}.png`});
+  delete state.targets[roomId];state.menu=[];state.curr.ecoSterSetTemp1=22.8;
   await page.close();console.log('PASS real panel: background polling, Wi-Fi bars, responsive layout, click target, '+width+'px');
  }
  assert.deepEqual(errors,[]);console.log('PASS two-client external change: draft preserved, one atomic Save, readback synchronized');

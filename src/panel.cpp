@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include "advanced_menu.hpp"
 #include "pellet_commands.hpp"
+#include "service_commands.hpp"
 #include "esp_http_client.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -213,7 +214,11 @@ const Definition definitions[]={
     {"STER_TEMP_DAY_1","Temperatura pokojowa dzienna","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",2},
     {"STER_TEMP_NIGHT_1","Temperatura pokojowa nocna","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",3},
     {"STER_TEMP_SET_PARTY_1","Temperatura zadana dla trybu Party","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",5},
-    {"STER_TEMP_SET_SUMMER_1","Temperatura zadana dla trybu Wakacje","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",6}
+    {"STER_TEMP_SET_SUMMER_1","Temperatura zadana dla trybu Wakacje","ecoSterSetTemp1","",-1,10,35,0.1,true,true,"ecoSterTemp1",6},
+    {"STER_TEMP_DAY_2","Temperatura pokojowa dzienna","ecoSterSetTemp2","",-1,10,35,0.1,true,true,"ecoSterTemp2",2},
+    {"STER_TEMP_NIGHT_2","Temperatura pokojowa nocna","ecoSterSetTemp2","",-1,10,35,0.1,true,true,"ecoSterTemp2",3},
+    {"STER_TEMP_SET_PARTY_2","Temperatura zadana dla trybu Party","ecoSterSetTemp2","",-1,10,35,0.1,true,true,"ecoSterTemp2",5},
+    {"STER_TEMP_SET_SUMMER_2","Temperatura zadana dla trybu Wakacje","ecoSterSetTemp2","",-1,10,35,0.1,true,true,"ecoSterTemp2",6}
 };
 const Definition *definition(const char *id) { for(auto &d:definitions) if(!strcmp(id,d.id)) return &d; return nullptr; }
 bool equal(double a,double b) { return std::isfinite(a)&&std::isfinite(b)&&fabs(a-b)<0.0001; }
@@ -281,34 +286,43 @@ bool menu_structure_valid(const J *structure,const J *names=nullptr,unsigned par
     return controller_profile::structure_valid(structure,names,parameters);
 }
 const char *room_wire_keys[]={"STER_MODE_1","STER_TEMP_SET_PARTY_1","STER_TEMP_SET_SUMMER_1","STER_CORRECTION_1","STER_TIMER_EXIT_1","STER_TIMER_VENT_1","STER_TIMER_PARTY_1","STER_TIMER_HOLIDAY_1","STER_HYSTEREZE_1","STER_TEMP_DAY_1","STER_TEMP_NIGHT_1","STER_TEMP_ANTIFREEZ_1"};
+int room_slot(const char *id) {
+    const char *key=!strncmp(id,"legacy:",7)?id+7:id; size_t length=strlen(key);
+    return length>=3&&key[length-2]=='_'&&key[length-1]>='1'&&key[length-1]<='8'?key[length-1]-'1':-1;
+}
+std::string room_wire_key(unsigned wire,unsigned slot) {
+    std::string key=room_wire_keys[wire-1]; key.back()=static_cast<char>('1'+slot); return key;
+}
 int room_wire_index(const char *id) {
-    if(strncmp(id,"legacy:",7))return -1;
-    for(unsigned i=0;i<12;++i)if(!strcmp(id+7,room_wire_keys[i]))return i+1;
+    if(strncmp(id,"legacy:",7)||room_slot(id)<0)return -1;
+    const char *key=id+7;
+    for(unsigned i=0;i<12;++i)if(strlen(key)==strlen(room_wire_keys[i])&&!strncmp(key,room_wire_keys[i],strlen(key)-1))return i+1;
     return -1;
 }
 J *rs_room_parameter_target(const char *id,bool match_sensor=true) {
-    int wire=room_wire_index(id); if(wire<0)return nullptr;
+    int wire=room_wire_index(id),slot=room_slot(id); if(wire<0||slot<0)return nullptr;
     if(selected_mode!="rs485"||!transport::enabled()||transport::conflict()||!native_identity||now()-native_identity_ms>60000||
-       !native_room_ms||now()-native_room_ms>15000||native_room.slots!=3||!native_room_config_ms||now()-native_room_config_ms>120000)return nullptr;
+       !native_room_ms||now()-native_room_ms>15000||native_room.slots!=3||slot>=static_cast<int>(native_room.slots)||!native_room_config_ms||now()-native_room_config_ms>120000)return nullptr;
     Owned sensor{boiler::snapshot()}; auto *configuration=item(body("rsThermostatConfig"),wire);
     const unsigned units[]={31,1,1,1,4,3,4,5,1,1,1,1};
     double mult=wire==1?19:(wire>=5&&wire<=8?1:0.1),offset=wire==4?100:0;
-    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38")||
-       strcmp(str(get(get(sensor.p,"modules"),"module_a")),"8.41.38.L0")||
+    bool compatible=discovered_profile?(discovered_profile_ready&&controller_profile::modules_match(get(raw,"sysParams"),sensor.p)):
+        !strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38")&&!strcmp(str(get(get(sensor.p,"modules"),"module_a")),"8.41.38.L0");
+    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||!compatible||
        num(get(configuration,"index"))!=wire||num(get(configuration,"unit"))!=units[wire-1]||!equal(num(get(configuration,"mult")),mult)||num(get(configuration,"offset"))!=offset)return nullptr;
-    const auto &m=native_room.values[0][0]; J *room=nullptr,*row;
-    cJSON_ArrayForEach(row,get(sensor.p,"thermostats"))if(num(get(row,"index"))==0)room=row;
+    const auto &m=native_room.values[slot][0]; J *room=nullptr,*row;
+    cJSON_ArrayForEach(row,get(sensor.p,"thermostats"))if(num(get(row,"index"))==slot)room=row;
     if(!room||!m.present||m.low!=0||m.high!=7||(m.value&127)>7||(match_sensor&&num(get(room,"state"))!=m.value))return nullptr;
-    const auto &p=native_room.values[0][wire-1];
+    const auto &p=native_room.values[slot][wire-1];
     const unsigned lows[]={0,100,100,60,1,1,1,1,2,100,100,50},highs[]={7,350,350,140,60,60,60,60,50,350,350,300};
     if(!p.present||p.low<lows[wire-1]||p.high>highs[wire-1])return nullptr;
-    auto *v=cJSON_CreateObject(); text(v,"id",id); text(v,"name",room_wire_keys[wire-1]);
-    cJSON_ArrayForEach(row,get(data,"menu"))if(!strcmp(str(get(row,"index")),room_wire_keys[wire-1]))text(v,"name",str(get(row,"name")));
+    std::string key=room_wire_key(wire,slot); auto *v=cJSON_CreateObject(); text(v,"id",id); text(v,"name",key.c_str());
+    cJSON_ArrayForEach(row,get(data,"menu"))if(!strcmp(str(get(row,"index")),key.c_str()))text(v,"name",str(get(row,"name")));
     number(v,"before",wire==1?p.value&127:(p.value-offset)*mult); number(v,"min",wire==1?p.low:(p.low-offset)*mult); number(v,"max",wire==1?p.high:(p.high-offset)*mult); number(v,"step",wire==1?1:mult);
     text(v,"unit",wire==1?"":wire==8?"dni":wire==5||wire==7?"h.":wire==6?"min.":"\u00b0C"); text(v,"value_kind",wire==1?"enum":"number"); flag(v,"generic",true); flag(v,"cached",false); flag(v,"risk",false);
-    text(v,"schema","RS485_220_37_ECOSTER_1.21.38"); text(v,"wire_key",room_wire_keys[wire-1]); number(v,"wire_index",wire); number(v,"wire_width",plum::thermostat_sizes[wire-1]); number(v,"menu_index",-1);
+    text(v,"schema","RS485_220_37_ECOSTER"); text(v,"wire_key",key.c_str()); number(v,"wire_index",wire); number(v,"wire_width",plum::thermostat_sizes[wire-1]); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*plum::thermostat_parameters); number(v,"menu_index",-1);
     number(v,"wire_unit",units[wire-1]); number(v,"wire_mult",wire==1?1:mult); number(v,"wire_offset",offset); number(v,"profile_mode",m.value&127); number(v,"profile_raw",m.value);
-    number(v,"parameter_sample_ms",native_room_ms); text(v,"observed_key",wire==1?"ecoSterMode1":"");
+    number(v,"parameter_sample_ms",native_room_ms); std::string observed="ecoSterMode"+std::to_string(slot+1); text(v,"observed_key",wire==1?observed.c_str():"");
     auto *options=cJSON_CreateArray(); if(wire==1)for(unsigned i=0;i<8;++i) {auto *o=cJSON_CreateObject();number(o,"value",i);text(o,"label",room_modes[i]);cJSON_AddItemToArray(options,o);} put(v,"options",options); return v;
 }
 J *generic_target(const char *id) {
@@ -545,21 +559,26 @@ void build_menu() {
         if(cJSON_IsString(get(row,"index"))||!get(row,"write_id")) { Owned v{generic_target(id.c_str())}; if(v.p) { text(row,"write_id",id); flag(row,"write_enabled",true); copy(row,"advanced",get(v.p,"advanced")); copy(row,"cached",get(v.p,"cached")); copy(row,"enum_text",nullptr); if(cJSON_GetArraySize(get(v.p,"options"))) { J *o; cJSON_ArrayForEach(o,get(v.p,"options")) if(equal(num(get(o,"value")),num(get(v.p,"before")))) copy(row,"enum_text",get(o,"label")); } copy(get(row,"metadata"),"value",get(v.p,"before")); } }
     }
     // A cold RS485-only boot has no HTTP editParams catalogue; build room rows from the wire.
-    if(!discovered_profile&&selected_mode=="rs485") for(auto &d:definitions) if(d.legacy&&d.native) {
+    if(selected_mode=="rs485") for(auto &d:definitions) if(d.legacy&&d.native) {
         J *entry=nullptr; cJSON_ArrayForEach(row,menu) if(!strcmp(str(get(row,"index")),d.id)) entry=row;
         if(!entry) { entry=cJSON_CreateObject(); cJSON_AddItemToArray(menu,entry); }
         Owned t{rs_target(d.id)}; auto *metadata=cJSON_CreateObject();
+        int slot=room_slot(d.id); std::string thermostat="ecoSTER T"+std::to_string(slot+1);
         text(entry,"index",d.id); text(entry,"name",d.position==3?"Temperatura zadana nocna":d.position==2?"Temperatura zadana dzienna":d.name);
-        text(entry,"description",d.position<=3?"Nastawa aktywnego profilu ecoSTER T1":"Nastawa profilu ecoSTER T1");
-        text(entry,"category","ecoSTER T1"); text(entry,"unit_name","\u00b0C");
+        text(entry,"description",d.position<=3?("Nastawa aktywnego profilu "+thermostat).c_str():("Nastawa profilu "+thermostat).c_str());
+        text(entry,"category",thermostat.c_str()); text(entry,"unit_name","\u00b0C");
         flag(entry,"in_structure",true); flag(entry,"locked",false); number(entry,"pass_index",0); flag(entry,"cached",false);
         text(entry,"source","RS485_THERMOSTAT_PARAMETERS_220"); text(entry,"write_id",d.id); flag(entry,"write_enabled",t.p!=nullptr);
         for(auto pair:{std::pair<const char *,const char *>{"value","before"},{"minv","min"},{"maxv","max"}}) copy(metadata,pair.first,get(t.p,pair.second));
         number(metadata,"unit",1); number(metadata,"mult",d.step); flag(metadata,"edit",t.p!=nullptr); put(entry,"metadata",metadata);
         int wire=plum::thermostat_temperature_index(d.position);
-        if(!t.p&&wire>=0&&native_room_ms&&now()-native_room_ms<15000&&native_room.values[0][wire].present) {
-            const auto &stored=native_room.values[0][wire]; number(metadata,"value",stored.value/10.0); number(metadata,"minv",stored.low/10.0); number(metadata,"maxv",stored.high/10.0);
+        bool readable=t.p!=nullptr;
+        if(!t.p&&wire>=0&&slot>=0&&slot<static_cast<int>(native_room.slots)&&native_room_ms&&now()-native_room_ms<15000&&!plum::thermostat_empty_cache(native_room,slot)&&native_room.values[slot][wire].present) {
+            const auto &stored=native_room.values[slot][wire]; number(metadata,"value",stored.value/10.0); number(metadata,"minv",stored.low/10.0); number(metadata,"maxv",stored.high/10.0);
+            readable=true;
         }
+        flag(entry,"read_available",readable);
+        if(!readable)text(entry,"read_status","Kociol nie przekazal nastaw ecoSTER");
         text(entry,"value_source",t.p?(cJSON_IsTrue(get(t.p,"active_profile"))?"RS485 / aktywny profil eSTER":"RS485 / pamiec nieaktywnego profilu"):"Brak zgodnego odczytu profilu RS485");
     }
     if(!discovered_profile&&selected_mode=="rs485"&&native_room_ms&&now()-native_room_ms<15000&&native_room_config_ms&&now()-native_room_config_ms<120000) {
@@ -568,6 +587,15 @@ void build_menu() {
         for(unsigned i=0;i<12;++i) {
             unsigned wire=wire_indices[i]; const auto &value=native_room.values[0][wire-1]; if(!value.present) continue;
             J *entry=nullptr; cJSON_ArrayForEach(row,menu) if(!strcmp(str(get(row,"index")),keys[i])) entry=row;
+            if(plum::thermostat_empty_cache(native_room,0)) {
+                if(definition(keys[i]))continue; // Temperature rows already carry unavailable metadata.
+                if(!entry){entry=cJSON_CreateObject();text(entry,"index",keys[i]);cJSON_AddItemToArray(menu,entry);}
+                text(entry,"name",ster[i][1]);text(entry,"category","ecoSTER T1");text(entry,"unit_name",ster[i][2]);
+                text(entry,"source","RS485_THERMOSTAT_PARAMETERS_220");
+                put(entry,"metadata",cJSON_CreateObject());flag(entry,"in_structure",true);flag(entry,"read_available",false);
+                flag(entry,"write_enabled",false);put(entry,"enum_text",nullptr);
+                text(entry,"read_status","Kociol nie przekazal nastaw ecoSTER");continue;
+            }
             auto *config=item(body("rsThermostatConfig"),wire); if(!config) continue;
             double unit=num(get(config,"unit")),mult=num(get(config,"mult")),shift=num(get(config,"offset"));
             if(!std::isfinite(unit)||!std::isfinite(mult)||!std::isfinite(shift)||unit<0||unit>31||(unit!=31&&mult<=0)) continue;
@@ -588,9 +616,10 @@ void build_menu() {
 bool rs_refresh(bool background=false);
 bool rs_inspect_temperature(const char *id,J *&out);
 J *rs_target(const char *id,bool *sensor_pending) {
-    if(discovered_profile){
+    auto *d=definition(id);
+    if(discovered_profile&&d&&!d->legacy){
         if(sensor_pending)*sensor_pending=false;
-        auto *d=definition(id);auto *edit=get(body("rmCurrentDataParamsEdits"),id);Owned sensor{boiler::snapshot()};
+        auto *edit=get(body("rmCurrentDataParamsEdits"),id);Owned sensor{boiler::snapshot()};
         double value=num(get(edit,"value")),low=num(get(edit,"min")),high=num(get(edit,"max"));
         if(!d||d->legacy||!native_identity||now()-native_identity_ms>60000||!transport::enabled()||transport::conflict()||
            !cJSON_IsTrue(get(sensor.p,"fresh"))||!controller_profile::modules_match(get(raw,"sysParams"),sensor.p)||
@@ -602,19 +631,25 @@ J *rs_target(const char *id,bool *sensor_pending) {
     }
     if(sensor_pending)*sensor_pending=false;
     if(definition(id)&&!definition(id)->native) { fail("Ta nastawa wymaga lokalnego ecoNET"); return nullptr; }
-    auto *d=definition(id); if(!d || !transport::enabled() || !native_identity || now()-native_identity_ms>60000) { fail("Brak potwierdzonej tozsamosci RS485"); return nullptr; }
+    if(!d || !transport::enabled() || !native_identity || now()-native_identity_ms>60000) { fail("Brak potwierdzonej tozsamosci RS485"); return nullptr; }
     Owned sensor{boiler::snapshot()};
-    if(!cJSON_IsTrue(get(sensor.p,"fresh")) || strcmp(str(get(get(sensor.p,"modules"),"module_a")),"8.41.38.L0")) { fail("Brak swiezego potwierdzenia firmware kotla po RS485"); return nullptr; }
+    bool compatible=discovered_profile?(discovered_profile_ready&&controller_profile::modules_match(get(raw,"sysParams"),sensor.p)):
+        !strcmp(str(get(get(sensor.p,"modules"),"module_a")),"8.41.38.L0");
+    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||!compatible) { fail("Brak swiezego potwierdzenia firmware kotla po RS485"); return nullptr; }
     if(d->legacy) {
-        if(!native_room_ms || now()-native_room_ms>15000 || native_room.slots!=3 || num(get(sensor.p,"thermostat_slots"))!=3 ||
-           strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38")) { fail("Brak zweryfikowanej mapy termostatu RS485"); return nullptr; }
-        J *room=nullptr,*row; cJSON_ArrayForEach(row,get(sensor.p,"thermostats")) if(num(get(row,"index"))==0) room=row;
+        int slot=room_slot(id);
+        if(slot<0||!native_room_ms||now()-native_room_ms>15000||native_room.slots!=3||slot>=static_cast<int>(native_room.slots)||
+           (!discovered_profile&&strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38"))) { fail("Brak zweryfikowanej mapy termostatu RS485"); return nullptr; }
+        if(plum::thermostat_empty_cache(native_room,slot)) {
+            fail("Brak nastaw ecoSTER. Odczyt temperatury dziala; uruchom ponownie panel pokojowy, aby ponowil przekazanie nastaw");return nullptr;
+        }
+        J *room=nullptr,*row; cJSON_ArrayForEach(row,get(sensor.p,"thermostats")) if(num(get(row,"index"))==slot) room=row;
         int index=plum::thermostat_temperature_index(d->position);
         if(index<0) { fail("Nieznana pozycja nastawy termostatu"); return nullptr; }
-        const auto &p=native_room.values[0][index], &m=native_room.values[0][0];
+        const auto &p=native_room.values[slot][index], &m=native_room.values[slot][0];
         double mode=room_mode(get(room,"state")),base=p.value/10.0,low=p.low/10.0,high=p.high/10.0,effective=num(get(room,"target_temp"));
         bool active=mode==(d->position==3?1:d->position==2?2:d->position);
-        const auto sync=plum::thermostat_sync(native_room,0,mode,effective,num(get(room,"current_temp")));
+        const auto sync=plum::thermostat_sync(native_room,slot,mode,effective,num(get(room,"current_temp")));
         if(sync==plum::ThermostatSync::invalid || !p.present || low<d->low || high>d->high || !aligned(base,d) || !aligned(low,d) || !aligned(high,d)) { fail("Brak zgodnego odczytu nastawy i aktywnego profilu RS485"); return nullptr; }
         if(sync==plum::ThermostatSync::pending) {
             if(sensor_pending)*sensor_pending=true;
@@ -624,7 +659,7 @@ J *rs_target(const char *id,bool *sensor_pending) {
         number(v,"active_target",effective); number(v,"parameter_sample_ms",native_room_ms);
         number(v,"min",low); number(v,"max",high); number(v,"step",d->step); text(v,"measured_key",d->measured); text(v,"menu_index",id);
         number(v,"profile_mode",mode); number(v,"profile_raw",m.value); flag(v,"active_profile",active); flag(v,"legacy",true);
-        number(v,"wire_index",index+1); number(v,"parameter_count",plum::thermostat_parameters); copy(v,"sample_ms",get(sensor.p,"updated_ms"));
+        number(v,"wire_index",index+1); number(v,"thermostat_slot",slot); number(v,"thermostat_offset",slot*plum::thermostat_parameters); number(v,"parameter_count",plum::thermostat_parameters); copy(v,"sample_ms",get(sensor.p,"updated_ms"));
         text(v,"transport","rs485"); text(v,"value_source","RS485 THERMOSTAT_PARAMETERS 220 + SENSOR_DATA 53"); return v;
     }
     auto *meta=get(body("rmCurrentDataParamsEdits"),id);
@@ -942,20 +977,25 @@ bool rs_inspect_temperature(const char *id,J *&out) {
 J *rs_temperature_readback(const char *id,const J *baseline) {
     auto *d=definition(id); if(!d) return nullptr;
     if(!d->legacy) { if(!rs_menu_point(d->index)) return nullptr; return rs_menu_temperature_target(id); }
-    if(!rs_room_refresh()||native_room.slots!=3) return nullptr;
+    int slot=room_slot(id); if(slot<0||!rs_room_refresh()||native_room.slots!=3||slot>=static_cast<int>(native_room.slots)||plum::thermostat_empty_cache(native_room,slot)) return nullptr;
     Owned sensor{boiler::snapshot()};
-    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38")) return nullptr;
+    bool compatible=discovered_profile?(discovered_profile_ready&&controller_profile::modules_match(get(raw,"sysParams"),sensor.p)):
+        !strcmp(str(get(get(sensor.p,"modules"),"ecoster")),"1.21.38");
+    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||!compatible) return nullptr;
     int index=plum::thermostat_temperature_index(d->position); if(index<0) return nullptr;
-    const auto &value=native_room.values[0][index], &mode=native_room.values[0][0];
+    const auto &value=native_room.values[slot][index], &mode=native_room.values[slot][0];
     int active=plum::thermostat_active_index(mode.value&127);
-    if(!mode.present||!value.present||(active>=0&&!native_room.values[0][active].present)||!equal(mode.value,num(get(baseline,"profile_raw")))||!equal(value.low/10.0,num(get(baseline,"min")))||!equal(value.high/10.0,num(get(baseline,"max")))) return nullptr;
+    if(!mode.present||!value.present||(active>=0&&!native_room.values[slot][active].present)||!equal(mode.value,num(get(baseline,"profile_raw")))||!equal(value.low/10.0,num(get(baseline,"min")))||!equal(value.high/10.0,num(get(baseline,"max")))) return nullptr;
     bool selected=cJSON_IsTrue(get(baseline,"active_profile"));
-    double active_target=active>=0?native_room.values[0][active].value/10.0:NAN;
+    double active_target=active>=0?native_room.values[slot][active].value/10.0:NAN;
     if(active>=0&&!selected&&!equal(active_target,num(get(baseline,"active_target")))) return nullptr;
     auto *target=cJSON_CreateObject();
-    for(auto key:{"id","name","min","max","step","wire_index","parameter_count","legacy","active_profile","profile_mode","profile_raw","measured_key","transport"}) copy(target,key,get(baseline,key));
+    for(auto key:{"id","name","min","max","step","wire_index","thermostat_slot","thermostat_offset","parameter_count","legacy","active_profile","profile_mode","profile_raw","measured_key","transport"}) copy(target,key,get(baseline,key));
     number(target,"before",value.value/10.0); number(target,"active_target",active_target); number(target,"parameter_sample_ms",native_room_ms);
-    J *room=nullptr,*row; cJSON_ArrayForEach(row,get(sensor.p,"thermostats")) if(num(get(row,"index"))==0) room=row;
+    copy(target,"sensor_sample_ms",get(sensor.p,"updated_ms"));
+    J *room=nullptr,*row; cJSON_ArrayForEach(row,get(sensor.p,"thermostats")) if(num(get(row,"index"))==slot) room=row;
+    if(!room||!equal(room_mode(get(room,"state")),num(get(baseline,"profile_mode")))||
+       (!selected&&!equal(num(get(room,"target_temp")),num(get(baseline,"active_target"))))) {cJSON_Delete(target);return nullptr;}
     number(target,"effective",selected?num(get(room,"target_temp")):NAN); return target;
 }
 bool rs_refresh(bool background) {
@@ -1014,7 +1054,7 @@ bool rs_refresh(bool background) {
     for(unsigned index=0;index<cJSON_GetArraySize(body("rmParamsData"));++index) {
         std::string id="rm:"+std::to_string(index); auto *target=generic_target(id.c_str()); if(target) put(targets,id.c_str(),target);
     }
-    for(auto key:room_wire_keys) {std::string id="legacy:"+std::string(key); if(auto *t=rs_room_parameter_target(id.c_str()))put(targets,id.c_str(),t);}
+    for(unsigned slot=0;slot<2;++slot) for(unsigned wire=1;wire<=12;++wire) {std::string id="legacy:"+room_wire_key(wire,slot); if(auto *t=rs_room_parameter_target(id.c_str()))put(targets,id.c_str(),t);}
     { Lock lock; put(data,"targets",targets); put(data,"target_errors",errors); copy(data,"edits",edits); target_ms=now(); number(data,"target_read_epoch",epoch()); put(data,"error",nullptr);
       number(data,"menu_read_epoch",native_menu_ms?epoch()-(now()-native_menu_ms)/1000.0:NAN); text(data,"menu_read_error",native_menu_error); number(data,"menu_structure_version",native_structure_version); }
     return true;
@@ -1177,7 +1217,7 @@ J *execute_generic(const J *t,const J *payload,const J *prepared_now=nullptr) {
     phase("Sprawdzanie aktualnej nastawy przed wyslaniem","preflight"); J *p=nullptr;
     if(prepared_now)p=cJSON_Duplicate(prepared_now,true); else if(!inspect_generic(id,p))return nullptr;
     Owned current{p};
-    for(auto key:{"before","schema","advanced","wire_key","wire_index","wire_width","wire_recipient","wire_parameter","value_kind","cached","profile_mode","profile_raw","observed_key","wire_unit","wire_mult","wire_offset"}) {
+    for(auto key:{"before","schema","advanced","wire_key","wire_index","wire_width","wire_recipient","wire_parameter","value_kind","cached","profile_mode","profile_raw","observed_key","wire_unit","wire_mult","wire_offset","thermostat_slot","thermostat_offset"}) {
         auto *a=get(t,key), *b=get(p,key); if((a||b)&&!cJSON_Compare(a,b,true)) { fail("Nastawa, tryb lub metadane zmienily sie. Zapis anulowany"); return nullptr; }
     }
     if(cJSON_IsTrue(get(t,"risk"))&&!cJSON_IsTrue(get(payload,"confirm_installation"))) { fail("Brak potwierdzenia zmiany nastawy instalacyjnej"); return nullptr; }
@@ -1224,10 +1264,10 @@ J *execute_generic(const J *t,const J *payload,const J *prepared_now=nullptr) {
         return result;
     }
     if(direct) {
-        bool room_mode=!strcmp(id,"legacy:STER_MODE_1");
+        bool room_mode=room_parameter&&num(get(p,"wire_index"))==1;
         uint8_t command[]={5,1,static_cast<uint8_t>(num(get(p,"menu_index"))),encoded}; transport::Reply reply;
         phase("Wysylanie pojedynczej nastawy menu RS485","dispatch"); auto sent=now();
-        uint8_t mode_command[]={static_cast<uint8_t>(num(get(p,"wire_index"))),static_cast<uint8_t>(encoded|(room_mode?(static_cast<unsigned>(num(get(p,"profile_raw")))&128):0)),static_cast<uint8_t>(room_encoded>>8)};
+        uint8_t mode_command[]={static_cast<uint8_t>(num(get(p,"wire_index"))+num(get(p,"thermostat_offset"))),static_cast<uint8_t>(encoded|(room_mode?(static_cast<unsigned>(num(get(p,"profile_raw")))&128):0)),static_cast<uint8_t>(room_encoded>>8)};
         bool ack=room_parameter?(transport::request(93,mode_command,1+num(get(p,"wire_width")),221,reply)&&reply.length==10):
             transport::request(86,command,sizeof(command),214,reply)&&reply.length==13&&reply.bytes[8]==5&&reply.bytes[9]==1&&reply.bytes[10]==command[2];
         auto acknowledged=now(); unsigned matched=0; uint64_t last_sample=0; double observed=NAN;
@@ -1259,7 +1299,7 @@ J *execute_generic(const J *t,const J *payload,const J *prepared_now=nullptr) {
         text(result,"ack_hex",ack_hex);
         text(result,"message",!reply.sent?"Nie wyslano polecenia RS485":matched?(ack?"Nastawe potwierdzono ACK i nowym odczytem wybranego parametru":"Odczytano nowa nastawe, ale brak ACK polecenia"):"Zmiana niepotwierdzona. Nie ponowiono polecenia ani nie przywracano nastawy automatycznie");
         text(result,"verification_source","RS485 REMOTE_MENU 86 / komenda 5 + jeden nowy odczyt 214 / komenda 4, count=1");
-        if(room_parameter) {text(result,"verification_source","RS485 93 / nastawa ecoSTER T1 + ACK 221 + nowy odczyt 220");number(result,"readback_parameter_count",37);text(result,"read_scope","thermostat_parameters");}
+        if(room_parameter) {text(result,"verification_source","RS485 93 / nastawa ecoSTER + ACK 221 + nowy odczyt 220");number(result,"thermostat_slot",num(get(p,"thermostat_slot")));number(result,"readback_parameter_count",37);text(result,"read_scope","thermostat_parameters");}
         if(audit)text(result,"message","Audyt: nadano obecna wartosc; wynik ACK i odczytu w szczegolach. Nie testowano zmiany wartosci");
         auto *timing=cJSON_CreateObject(); number(timing,"preflight",(sent-started)/1000.0); number(timing,"write_rs485",(acknowledged-sent)/1000.0); number(timing,"readback",(now()-acknowledged)/1000.0); number(timing,"total",(now()-started)/1000.0); put(result,"timing_seconds",timing);
         { Lock lock; if(!reply.sent) number(data,"write_count",num(get(data,"write_count"))-1); auto *record=item(get(data,"tests"),0); J *v; cJSON_ArrayForEach(v,result) copy(record,v->string,v); text(record,"result",status); }
@@ -1354,11 +1394,13 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
         dispatched=reply.sent;
     } else { Owned reply{request(d->legacy?"newParam":"rmCurrNewParam",std::string(d->legacy?"newParamName=":"newParamKey=")+encode(id)+"&newParamValue="+wire_value(value),true)}; ack=reply.p&&!strcmp(str(get(reply.p,"result")),"OK"); }
     auto acknowledged=now();
-    phase(ack?"Polecenie przyjete. Trwa odczyt zwrotny":"Brak ACK. Sprawdzanie nastawy bez ponawiania polecenia","readback",&ack);
+    const bool active_room=direct&&d->legacy&&cJSON_IsTrue(get(t,"active_profile"));
+    phase(ack?(active_room?"Polecenie przyjete. Oczekiwanie na potwierdzenie ecoSTER (do 45 s)":"Polecenie przyjete. Trwa odczyt zwrotny"):"Brak ACK. Sprawdzanie nastawy bez ponawiania polecenia","readback",&ack);
     unsigned matched=0,attempts=0; double observed=NAN, effective=NAN; auto *errors=cJSON_CreateArray();
-    unsigned required=direct?1:2; auto deadline=now()+(direct?8000:32000);
-    for(unsigned attempt=0;dispatched&&attempt<(direct?24U:16U)&&now()<deadline;++attempt) {
-        if(attempt) vTaskDelay(pdMS_TO_TICKS(direct?(attempt<3?150:500):matched?500:std::min(2000U,500U<<std::min(attempt-1,2U))));
+    plum::ThermostatReadback room_readback;
+    unsigned required=direct&&!active_room?1:2; auto deadline=now()+(active_room?plum::thermostat_readback_timeout_ms:direct?8000:32000);
+    for(unsigned attempt=0;dispatched&&attempt<(active_room?64U:direct?24U:16U)&&now()<deadline;++attempt) {
+        if(attempt) vTaskDelay(pdMS_TO_TICKS(direct?(attempt<3?150:active_room?1000:500):matched?500:std::min(2000U,500U<<std::min(attempt-1,2U))));
         if(now()>=deadline) break;
         ++attempts;
         bool ok=direct||refresh(); Owned v{direct?rs_temperature_readback(id.c_str(),t):ok?target(id.c_str()):nullptr};
@@ -1367,9 +1409,13 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
             bool same=equal(observed,value);
             if(direct) {
                 same=same&&num(get(v.p,"parameter_sample_ms"))>sent;
-                matched=same?1:0; if(same) publish_selected(id.c_str(),v.p);
+                if(d->legacy)matched=room_readback.observe(active_room,value,observed,effective,
+                    static_cast<uint64_t>(num(get(v.p,"parameter_sample_ms"),0)),
+                    static_cast<uint64_t>(num(get(v.p,"sensor_sample_ms"),0)),sent);
+                else matched=same?1:0;
+                if(same) publish_selected(id.c_str(),v.p);
             } else matched=same?matched+1:0;
-        } else { matched=0; cJSON_AddItemToArray(errors,cJSON_CreateString(error_text.c_str())); }
+        } else { matched=0; room_readback.reset(); cJSON_AddItemToArray(errors,cJSON_CreateString(error_text.c_str())); }
         if(matched>=required) break;
     }
     const char *status=!dispatched?"not_sent":matched>=required?(ack?"verified":"observed_only"):"unverified";
@@ -1378,6 +1424,7 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
     if(direct) { text(result,"read_scope",d->legacy?"thermostat_parameters":"single_parameter"); number(result,"readback_parameter_count",d->legacy?37:1); }
     text(result,"message",!dispatched?"Nie wyslano polecenia. Sprawdz polaczenie RS485":matched>=required?(ack?(direct?"Nastawe potwierdzono ACK i nowym odczytem RS485":d->legacy?"Nastawe pokojowa potwierdzono dwoma odczytami aktywnego celu eSTER":"Nastawe potwierdzono dwoma odczytami menu i metadanych ecoNET"):"Odczytano nowa nastawe, ale brak ACK polecenia"):"Zmiana niepotwierdzona. Nie ponowiono polecenia ani nie przywracano nastawy automatycznie");
     text(result,"verification_source",direct?(d->legacy?"RS485 ACK 221 + jeden nowy odczyt THERMOSTAT_PARAMETERS 220, niezmieniony tryb":"RS485 ACK zapisu + jeden nowy odczyt REMOTE_MENU 214 / komenda 4, count=1"):d->legacy?"ecoNET regParams / aktywny profil eSTER + limity editParams":"ecoNET rmParamsData + rmCurrentDataParamsEdits");
+    if(active_room)text(result,"verification_source","RS485 ACK 221 + nastawa THERMOSTAT_PARAMETERS 220 i dwa rozne nowe odczyty aktywnego celu SENSOR_DATA 53, niezmieniony profil");
     if(audit)text(result,"message","Audyt: nadano obecna wartosc; wynik ACK i odczytu w szczegolach. Nie testowano zmiany wartosci");
     auto *timing=cJSON_CreateObject(); number(timing,"preflight",(sent-started)/1000.0); number(timing,direct?"write_rs485":"write_http",(acknowledged-sent)/1000.0); number(timing,"readback",(now()-acknowledged)/1000.0); number(timing,"total",(now()-started)/1000.0); put(result,"timing_seconds",timing);
     { Lock lock; if(!dispatched) number(data,"write_count",num(get(data,"write_count"))-1); auto *record=item(get(data,"tests"),0); J *v; cJSON_ArrayForEach(v,result) copy(record,v->string,v); text(record,"result",status); }
@@ -1550,7 +1597,7 @@ J *calibrate_pellet(const J *payload) {
     double percent=num(get(payload,"point"));uint8_t command[3]{};
     if((percent!=0&&percent!=100)||!pellet_commands::point(static_cast<unsigned>(percent),command)||
        !cJSON_IsTrue(get(payload,"confirm"))||!cJSON_IsTrue(get(payload,"physical_level_confirmed"))) {
-        fail("Potwierdz rzeczywiscie pelny zasobnik dla 100% albo pusty dla 0%");return nullptr;
+        fail("Potwierdz pelny zasobnik dla 100% albo osiagniecie przyjetego minimum dla 0%");return nullptr;
     }
     if(selected_mode!="rs485"||!transport::enabled()||transport::conflict()) {fail("Kalibracja wymaga RS485 bezposrednio, bez konfliktu adresu");return nullptr;}
     phase("Sprawdzanie modelu i konfiguracji zasobnika","preflight");
@@ -1573,6 +1620,31 @@ J *calibrate_pellet(const J *payload) {
     text(result,"state",!reply.sent?"not_sent":ack?"acknowledged":"unverified");
     text(result,"message",!reply.sent?"Nie wyslano punktu kalibracji":ack?"Kociol potwierdzil przyjecie punktu. To nie potwierdza poprawnosci calej kalibracji zasobnika":"Brak potwierdzenia punktu. Nie ponowiono polecenia; sprawdz ekran kotla");
     text(result,"verification_source","RS485 112: pojedynczy indeks konfiguracji 140; odpowiedz 240. Bez automatycznego powtorzenia i bez kasowania EEPROM");
+    {Lock lock;auto *record=item(get(data,"tests"),0);J *field;cJSON_ArrayForEach(field,result)copy(record,field->string,field);copy(record,"result",get(result,"state"));}
+    if(!journal())text(result,"journal_warning","Nie utrwalono wyniku operacji w dzienniku ESP");
+    return result;
+}
+J *service_action(const J *payload) {
+    if(!service_commands::confirmed(str(get(payload,"action")),cJSON_IsTrue(get(payload,"confirm")),cJSON_IsTrue(get(payload,"reset_confirmed")))) {
+        fail("Potwierdz wyzerowanie licznikow kotla");return nullptr;
+    }
+    if(selected_mode!="rs485"||!transport::enabled()||transport::conflict()) {fail("Kasowanie licznikow wymaga polaczenia RS485 bez konfliktu adresu");return nullptr;}
+    phase("Sprawdzanie modelu kotla przed kasowaniem licznikow","preflight");
+    if(!rs_identify()||discovered_profile||!pellet_model(get(raw,"sysParams"))) {fail("Brak potwierdzonego modelu i wersji dla kasowania licznikow");return nullptr;}
+    Owned sensor{boiler::snapshot()};
+    if(!cJSON_IsTrue(get(sensor.p,"fresh"))||!rs_menu_catalog(true)) {fail("Brak swiezego odczytu i zgodnego katalogu kotla");return nullptr;}
+    auto *result=cJSON_CreateObject();text(result,"name","Kasuj liczniki");text(result,"action","reset_counters");
+    text(result,"transport","rs485");text(result,"state","pending");log_result("service_action","pending",result);
+    if(!journal()) {cJSON_Delete(result);return nullptr;}
+    phase("Wysylanie jednego polecenia kasowania licznikow","dispatch");transport::Reply reply;
+    const uint8_t command[]={service_commands::reset_counters};
+    transport::request(113,command,sizeof(command),241,reply);
+    const bool ack=reply.sent&&service_commands::acknowledged(reply.bytes,reply.length);
+    if(reply.sent) {Lock lock;number(data,"write_count",num(get(data,"write_count"),0)+1);}
+    flag(result,"sent",reply.sent);flag(result,"ack_ok",ack);flag(result,"counters_verified",false);
+    text(result,"state",!reply.sent?"not_sent":ack?"acknowledged":"unverified");
+    text(result,"message",!reply.sent?"Nie wyslano polecenia":ack?"Kociol potwierdzil przyjecie polecenia. Sprawdz liczniki na ekranie kotla":"Brak potwierdzenia. Nie ponowiono kasowania; sprawdz liczniki na ekranie kotla");
+    text(result,"verification_source","RS485 113, kod 06, odpowiedz 241; bez automatycznego powtorzenia. Brak niezaleznego odczytu wyzerowanych licznikow");
     {Lock lock;auto *record=item(get(data,"tests"),0);J *field;cJSON_ArrayForEach(field,result)copy(record,field->string,field);copy(record,"result",get(result,"state"));}
     if(!journal())text(result,"journal_warning","Nie utrwalono wyniku operacji w dzienniku ESP");
     return result;
@@ -1656,6 +1728,7 @@ void worker(void *) {
             else if(kind=="execute") result=execute(payload,owner);
             else if(kind=="save") result=save_setting(payload,owner);
             else if(kind=="pellet_calibrate") result=calibrate_pellet(payload);
+            else if(kind=="service_action") result=service_action(payload);
             else if(kind=="control_prepare") result=prepare_control(payload,owner);
             else if(kind=="control_execute") result=execute_control(payload,owner);
             else if(kind=="transport") result=choose_transport(payload);
@@ -1765,6 +1838,9 @@ cJSON *snapshot(bool compact,const char *catalog) {
     bool pellet_available=pellet_supported&&!strcmp(str(get(out,"write_transport")),"rs485")&&native_identity&&
         now()-native_identity_ms.load()<60000&&cJSON_IsTrue(get(out,"fresh"))&&transport::enabled()&&!transport::conflict();
     flag(pellet_info,"boiler_calibration_supported",pellet_supported);flag(pellet_info,"boiler_calibration_available",pellet_available);
+    auto *service=cJSON_AddObjectToObject(out,"service_actions");
+    flag(service,"reset_counters",pellet_available&&!discovered_profile);
+    flag(service,"clear_alarms",false);
     text(pellet_info,"boiler_calibration_status",pellet_available?"Punkty 100% i 0%: polecenia z panelu kotla. Wymagaja potwierdzenia rzeczywistego poziomu":pellet_supported?"Kalibracja czeka na swieze polaczenie RS485":"Brak potwierdzonej wersji kotla dla kalibracji zasobnika");
     put(out,"esp_device",device_info::snapshot());
     put(out,"boiler_clock",boiler_clock::snapshot());
@@ -1837,6 +1913,7 @@ cJSON *submit(const char *kind, const cJSON *payload, const char *owner, std::st
     if((!strcmp(kind,"execute")||!strcmp(kind,"control_execute")) && (strlen(str(get(payload,"token")))!=32 || !cJSON_IsTrue(get(payload,"confirm")))) { error="Nieprawidlowe potwierdzenie zapisu"; return nullptr; }
     if(!strcmp(kind,"save")&&!cJSON_IsTrue(get(payload,"confirm"))) { error="Brak potwierdzenia zapisu"; return nullptr; }
     if(!strcmp(kind,"pellet_calibrate")&&((num(get(payload,"point"))!=0&&num(get(payload,"point"))!=100)||!cJSON_IsTrue(get(payload,"confirm"))||!cJSON_IsTrue(get(payload,"physical_level_confirmed")))) {error="Potwierdz punkt i rzeczywisty poziom pelletu";return nullptr;}
+    if(!strcmp(kind,"service_action")&&(cJSON_GetArraySize(payload)!=3||!service_commands::confirmed(str(get(payload,"action")),cJSON_IsTrue(get(payload,"confirm")),cJSON_IsTrue(get(payload,"reset_confirmed"))))) {error="Potwierdz wyzerowanie licznikow; inne polecenia serwisowe nie sa obslugiwane";return nullptr;}
     auto *previous=get(data,"job");
     if(previous&&strcmp(str(get(previous,"status")),"running")&&*str(get(previous,"id"))) {
         if(!completed_jobs)completed_jobs=cJSON_CreateArray();

@@ -5,13 +5,39 @@ const vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../src/panel_web/app.js'),'utf8');
 const flow=source.slice(source.indexOf('function preflightReadFailure('),source.indexOf('async function request('));
 function context(){
- const element={hidden:true,textContent:'',classList:{toggle:()=>{}}};
- const ctx={noticeKind:'',noticeError:false,lastNoticeJob:null,serverReachable:true,
+ const classes=new Set(),timers=new Map();let clock=0,nextId=0;
+ const element={hidden:true,textContent:'',classList:{toggle:(key,on)=>on?classes.add(key):classes.delete(key)},setAttribute(key,value){this[key]=value;}};
+ const ctx={noticeKind:'',noticeError:false,noticeTimer:null,lastNoticeJob:null,serverReachable:true,
+  setTimeout(fn,ms){timers.set(++nextId,{fn,due:clock+ms});return nextId;},clearTimeout(id){timers.delete(id);},
   state:{fresh:true,targets_fresh:true,error:null,menu_read_error:'',target_read_ms:50,rs485_identity_verified_ms:50,
    job:{id:'j',kind:'rs_probe',status:'failed',finished_ms:100,error:'Brak identyfikacji kotla po RS485'}},
   text:(_,value)=>{element.textContent=value;},$:()=>element};
- vm.runInNewContext(flow,ctx);return {ctx,element};
+ vm.runInNewContext(flow,ctx);return {ctx,element,classes,advance(ms){clock+=ms;for(const [id,timer]of timers)if(timer.due<=clock){timers.delete(id);timer.fn();}}};
 }
+
+test('accepted operation is green for six seconds without overstating calibration completion',()=>{
+ const {ctx,element,classes,advance}=context();
+ ctx.resultNotice({state:'acknowledged',message:'Przyjeto punkt. Nie potwierdza to calej kalibracji.'},['acknowledged']);
+ assert(classes.has('success'));assert(!classes.has('error'));assert.equal(element.role,'status');
+ advance(5999);assert.equal(element.hidden,false);assert.match(element.textContent,/Nie potwierdza/);
+ advance(1);assert.equal(element.hidden,true);
+});
+
+test('success timer never hides a newer warning or error',()=>{
+ for(const error of [false,true]){
+  const {ctx,element,classes,advance}=context();ctx.resultNotice({state:'verified',message:'Zapisano'});
+  advance(1000);ctx.notice('Wymaga sprawdzenia',error);advance(10000);
+  assert.equal(element.hidden,false);assert.equal(element.textContent,'Wymaga sprawdzenia');assert(!classes.has('success'));
+ }
+});
+
+test('unverified operations persist and later successful messages get their own timer',()=>{
+ const {ctx,element,classes,advance}=context();ctx.resultNotice({state:'unverified',message:'Brak potwierdzenia'});
+ advance(10000);assert.equal(element.hidden,false);assert(classes.has('error'));
+ ctx.resultNotice({state:'verified',message:'Pierwszy zapis'});advance(5000);
+ ctx.resultNotice({state:'unchanged',message:'Drugi zapis'});advance(1000);assert.equal(element.hidden,false);
+ advance(5000);assert.equal(element.hidden,true);
+});
 test('failed identification remains visible until identity is verified after that failure',()=>{
  const {ctx,element}=context();ctx.renderJobNotice();assert.equal(element.hidden,false);
  ctx.state.target_read_ms=110;ctx.renderJobNotice();assert.equal(element.hidden,false);

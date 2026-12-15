@@ -133,6 +133,14 @@ bool self_test_api() {
     check("panel-write-missing-guard",request("/api/write/execute",auth,nullptr,"{}"),403);
     check("panel-write-missing-token",request("/api/write/execute",auth,nullptr,"{}",true),403);
     check("panel-write-foreign-origin",request("/api/write/execute",auth,nullptr,"{}",true,"http://other.invalid"),403);
+    check("service-action-no-auth",request("/api/service/action",nullptr,nullptr,"{}",true),401);
+    check("service-action-missing-guard",request("/api/service/action",auth,nullptr,"{}"),403);
+    check("service-action-missing-token",request("/api/service/action",auth,nullptr,"{}",true),403);
+    auto service_session=request("/api/session",auth);
+    auto *service_json=cJSON_Parse(service_session.body.c_str());
+    auto *service_token=cJSON_GetObjectItemCaseSensitive(service_json,"csrf");
+    check("service-action-invalid",request("/api/service/action",auth,nullptr,"{}",true,nullptr,cJSON_IsString(service_token)?service_token->valuestring:""),409);
+    cJSON_Delete(service_json);
     auto login = request("/api/login", auth, nullptr, "", true);
     check("login", login, 200);
     check("session-cookie", request("/api/status", nullptr, login.cookie.c_str()), 200);

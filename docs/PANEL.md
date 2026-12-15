@@ -217,6 +217,23 @@ Temperatury: Parametry uzytkownika > ecoSTER T1 > Temperatura zadana
 dzienna/nocna. CWU: Parametry uzytkownika > Ustawienia CWU > Temperatura
 zadana CWU. To przyklady, nie odczyt Twoich ustawien.
 
+Przy niepelnej tabeli ecoSTER odczyty temperatur nadal sa widoczne,
+ale edycja czeka na poprawne nastawy i zakresy. Pojawia sie wskazowka,
+aby ponownie uruchomic panel pokojowy. Po otrzymaniu poprawnej tabeli
+edycja wraca automatycznie przy odswiezeniu. Niepotwierdzonego zapisu
+panel nie ponawia. Od beta.64 zapis aktywnej temperatury wymaga ACK,
+nowej nastawy w tabeli i dwoch roznych nowych odczytow aktywnego celu.
+
+Dla eSTER_x40 stale swiecacy symbol baterii oznacza niski stan baterii,
+a migajacy oznacza ich wyczerpanie i zatrzymana komunikacje radiowa.
+ESP nie wyswietla stanu baterii bez potwierdzonego odczytu tej informacji.
+Opis symboli: [instrukcja eSTER_x40, strona 5](https://kipi.pl/wp-content/uploads/2021/03/Instrukcja-obslugi-termostatu-pokojowego-eSTER_x40.pdf#page=5).
+
+W ustawieniach zaawansowanych przycisk **Kasuj liczniki** wymaga
+osobnego potwierdzenia nieodwracalnego wyzerowania. Funkcja **Kasuj
+alarmy** pozostaje dostepna na fizycznym panelu; ESP nie ma ustalonego
+polecenia zdalnego. Szczegoly obserwacji: [SERVICE_ACTIONS.md](SERVICE_ACTIONS.md).
+
 ## Historia I Alarmy
 
 Czerwony okragly licznik przy **Alarmy** pokazuje biezace zgloszenia
@@ -258,3 +275,12 @@ Naciśnij **Zapisz odstępy**. Ustawienia są zapisane w ESP i zachowane po rest
 Cykl zapytań ESP zaczyna się po wybranym odstępie od zakończenia poprzedniego. Czas odpowiedzi kotła lub ecoNET może wydłużyć rzeczywisty odstęp. Ramki nadawane samodzielnie przez kocioł są nadal odbierane na bieżąco. Odczyty kontrolne po zapisie nastaw, alarmy i harmonogramy zachowują osobne reguły; nie należy traktować tego pola jako ustawienia prędkości magistrali.
 
 Bufor bieżących szczegółów w RAM pozostaje co 10 s (plus zmiany stanu). Wybrane próbkowanie archiwum dotyczy historii zachowywanej we flash po restarcie. Stare próbki pozostają zebrane z wcześniejszą częstotliwością. Przy braku miejsca najstarsze godziny są usuwane wcześniej, bez formatowania historii.
+
+Mały pomarańczowy wykrzyknik na kafelku ecoSTER oznacza brak aktualnego odczytu lub niepełne nastawy. Dotknij go, aby zobaczyć wyjaśnienie. Znika automatycznie po odzyskaniu danych. Sama niezmienna temperatura nie wywołuje ostrzeżenia; panel ESP nie rozpoznaje w ten sposób wyczerpania baterii.
+
+
+### Historia sterowania cyrkulacją Tapo
+
+W sekcji pompki rozwiń **Historia sterowania pompką**. ESP zapisuje ostatnie 96 zdarzeń w RAM: decyzje, wysłane polecenia, potwierdzone stany, utratę i odzyskanie połączenia. Każde zdarzenie zawiera temperaturę CWU i progi. Restart ESP usuwa tę historię; w razie powtórzenia problemu odczytaj ją przed restartem. Samo wysłanie polecenia nie oznacza potwierdzonego wyłączenia.
+
+Pomarańczowy komunikat pokazuje brak łączności lub potwierdzenia wyłączenia. W ustawieniach połączenia pojawia się też informacja, jeśli gniazdko zgłasza domyślne włączenie po powrocie zasilania. Zmiana tego ustawienia odbywa się w aplikacji Tapo.

@@ -108,10 +108,17 @@
   }
   return found.length===1?found[0]:null;
  }
- function targetIdForTile(key,data){const mixer=mixerTargetId(key,data);if(mixer)return mixer;const native=data.write_transport==='rs485',room={1:'STER_TEMP_NIGHT_1',2:'STER_TEMP_DAY_1',5:(native?'':'legacy:')+'STER_TEMP_SET_PARTY_1',6:(native?'':'legacy:')+'STER_TEMP_SET_SUMMER_1',7:'legacy:STER_TEMP_ANTIFREEZ_1'},mode=Number.isInteger(data.curr?.ecoSterMode1)?data.curr.ecoSterMode1&127:null;return {tempCO:'1280',tempCWU:'1281',mixerTemp1:'1287',ecoSterTemp1:room[mode]||'legacy:STER_TEMP_DAY_1'}[key]||null;}
+ function targetIdForTile(key,data){const mixer=mixerTargetId(key,data);if(mixer)return mixer;const eco=/^ecoSterTemp([1-8])$/.exec(key);if(eco){const slot=eco[1],native=data.write_transport==='rs485',room={1:'STER_TEMP_NIGHT_'+slot,2:'STER_TEMP_DAY_'+slot,5:(native?'':'legacy:')+'STER_TEMP_SET_PARTY_'+slot,6:(native?'':'legacy:')+'STER_TEMP_SET_SUMMER_'+slot,7:'legacy:STER_TEMP_ANTIFREEZ_'+slot},mode=Number.isInteger(data.curr?.['ecoSterMode'+slot])?data.curr['ecoSterMode'+slot]&127:null;return room[mode]||'legacy:STER_TEMP_DAY_'+slot;}return {tempCO:'1280',tempCWU:'1281',mixerTemp1:'1287'}[key]||null;}
  function writeIdForEntry(item){return item?.write_enabled&&item?.write_id?item.write_id:null;}
  function advancedEntries(menu){return menu.filter(item=>item.advanced&&item.in_structure&&!item.locked).map(item=>({kind:'parameter',index:item.index}));}
  function isThermostatMenu(item){return item.source==='editParams'||item.source==='RS485_THERMOSTAT_PARAMETERS_220';}
+ function thermostatWarning(key,data,fresh){
+  const slot=/^ecoSterTemp(\d+)$/.exec(key)?.[1];if(!slot)return '';
+  if(!fresh||!finite(data.curr?.[key])||!finite(data.curr?.['ecoSterSetTemp'+slot]))return 'Brak aktualnego odczytu ecoSTER. Sprawdź, czy panel pokojowy jest włączony i czy połączenie z kotłem działa.';
+  const rows=(data.menu||[]).filter(row=>isThermostatMenu(row)&&String(row.index).endsWith('_'+slot));
+  if(!data.targets_fresh||rows.some(row=>row.read_available===false)||!rows.length&&!data.targets?.[targetIdForTile(key,data)])return 'Brak pełnych nastaw ecoSTER. Odczyt temperatury jest dostępny, ale część ustawień może być niedostępna. Sprawdź panel pokojowy; jeśli przestał odpowiadać, uruchom go ponownie.';
+  return '';
+ }
  function parameterReading(item,data,fresh){
   if(!fresh||!data.targets_fresh)return 'Brak aktualnego odczytu';
   if(item?.read_available===false)return item.read_status||'Brak odczytu RS485';
@@ -195,6 +202,7 @@
   const container=get('mirror-tiles'),tiles=EcoTileLayout.order(liveTiles(snapshot)),signature=JSON.stringify([tiles,tiles.map(t=>targetIdForTile(t.memberName_,snapshot))]);
   if(container.dataset.signature!==signature){container.replaceChildren();for(const tile of tiles){const key=tile.memberName_;if(!key)continue;const article=make('article','eco-tile');article.dataset.member=key;
    const heading=make('div','tile-title',labels[key]||currentName(key));article.append(heading);const body=make('div','tile-body');
+   if(/^ecoSterTemp\d+$/.test(key)){const warning=icon('triangle-alert','Stan odczytu ecoSTER');warning.classList.add('thermostat-warning');warning.hidden=true;warning.onclick=()=>openCurrent(key);heading.prepend(warning);}
    if(tile.setMemberName_){body.append(reading('set',true),reading('actual',false));const id=targetIdForTile(key,snapshot);if(id&&!key.startsWith('ecoSter')){body.querySelector('[data-reading=set] small').textContent='temp. ustawiona [\u00b0C]';body.querySelector('[data-reading=set] .tile-value').parentElement.append(make('small','tile-target-now',''));}const button=icon(id?'pencil':'info',id?'Zmie\u0144 temperatur\u0119 ustawion\u0105: '+(labels[key]||currentName(key)):'Szczeg\u00f3\u0142y: '+(labels[key]||key));button.classList.add('tile-action');button.onclick=()=>id?openTemperature(targetIdForTile(key,snapshot)):openCurrent(key);article.append(button);}
    else if(key.startsWith('temp'))body.append(reading('actual',false));
    else{const graphic=make('div','tile-symbol'),i=make('i');i.dataset.lucide=({mode:'power',boilerPower:'flame',lambdaLevel:'activity',fanPower:'fan',fuelLevel:'wheat'})[key]||'gauge';graphic.append(i);body.append(graphic,make('div',key==='mode'||key==='lambdaLevel'?'tile-mode':'tile-value'));}
@@ -202,6 +210,7 @@
   }container.dataset.signature=signature;EcoTileLayout.decorate();icons();}
   const curr=isFresh?snapshot.curr:{};
   for(const [i,tile]of tiles.entries()){const el=container.children[i];if(!el)continue;const key=tile.memberName_;el.dataset.stale=String(!isFresh);el.dataset.running=String(tileRunning(key,curr,isFresh));const actual=el.querySelector('[data-reading=actual] .tile-value');
+   const warning=el.querySelector('.thermostat-warning');if(warning){const message=thermostatWarning(key,snapshot,isFresh);warning.hidden=!message;warning.title=message;warning.setAttribute('aria-label',message||'Stan odczytu ecoSTER');}
    if(actual)actual.textContent=num(curr[key]);const set=el.querySelector('[data-reading=set] .tile-value');if(set){const id=targetIdForTile(key,snapshot),target=id?snapshot.targets?.[id]:null;const base=isFresh&&snapshot.targets_fresh&&finite(target?.before);set.textContent=num(id&&!key.startsWith('ecoSter')&&base?target.before:curr[tile.setMemberName_]);el.querySelector('[data-reading=set] small').textContent=base?'temp. ustawiona [°C]':'temp. zadana teraz [°C]';const active=el.querySelector('.tile-target-now');if(active)active.textContent='Cel teraz: '+degrees(curr[tile.setMemberName_]);const button=el.querySelector('.tile-action');if(button&&id){button.disabled=!isFresh||!snapshot.targets_fresh||!target||target.write_ready===false||actionBusy||snapshot.busy;button.title=target?.write_ready===false?target.write_error||'Zapis zablokowany':'Zmie\u0144 temperatur\u0119 ustawion\u0105: '+(labels[key]||currentName(key));}}
    if(!actual){const value=el.querySelector('.tile-value,.tile-mode');value.textContent=key==='mode'?(isFresh?EcoSettings.boilerModeLabel(curr.mode,snapshot.write_transport):'---'):key==='lambdaLevel'?(isFresh?(curr.lambdaStatus===0?'STOP':num(curr[key]/10)):'---'):num(curr[key],0)+' %';}
   }
@@ -222,7 +231,7 @@
    button.onclick=async()=>{
     const selected=dhwPriority(snapshot,isFresh);if(!selected.writable||prioritySaving||actionBusy||snapshot.busy)return;
     prioritySaving=true;renderDhwPriority();
-    try{const result=await run('/api/write/save',{id:selected.id,value:selected.next,confirm:true,confirm_installation:true});notice(result.message,!['verified','unchanged'].includes(result.state));}
+    try{const result=await run('/api/write/save',{id:selected.id,value:selected.next,confirm:true,confirm_installation:true});resultNotice(result);}
     catch(error){notice(error.message,true);}
     finally{prioritySaving=false;renderDhwPriority();}
    };
@@ -238,7 +247,7 @@
  function updatePelletTile(){EcoPellet.decorateLevelTile(get('mirror-tiles').querySelector('[data-member="fuelLevel"]'),snapshot.curr?.fuelLevel,isFresh,snapshot.curr?.fuelCalibration);}
  function reading(kind,set){const row=make('div','tile-reading '+(set?'set':''));row.dataset.reading=kind;const graphic=make('div','tile-symbol'),i=make('i');i.dataset.lucide=set?'thermometer-sun':'thermometer';graphic.append(i);const content=make('div');content.append(make('div','tile-value','---'),make('small','',set?'temp. zadana [\u00b0C]':'temp. aktualna [\u00b0C]'));row.append(graphic,content);return row;}
  function openCurrent(key){parameterSelection={key};updateCurrent(key);get('parameter-dialog').showModal();}
- function updateCurrent(key){get('parameter-name').textContent=labels[key]||currentName(key);details('parameter-values',[['Temperatura aktualna',degrees(isFresh?snapshot.curr[key]:null)],['Temperatura zadana',degrees(isFresh?snapshot.curr[/^mixerTemp\d+$/.test(key)?key.replace('mixerTemp','mixerSetTemp'):{ecoSterTemp1:'ecoSterSetTemp1'}[key]]:null)],['Dost\u0119p','Tylko odczyt']]);get('parameter-description').textContent='';get('parameter-raw').textContent='';}
+ function updateCurrent(key){get('parameter-name').textContent=labels[key]||currentName(key);details('parameter-values',[['Temperatura aktualna',degrees(isFresh?snapshot.curr[key]:null)],['Temperatura zadana',degrees(isFresh?snapshot.curr[/^mixerTemp\d+$/.test(key)?key.replace('mixerTemp','mixerSetTemp'):key.replace('ecoSterTemp','ecoSterSetTemp')]:null)],['Dost\u0119p','Tylko odczyt']]);get('parameter-description').textContent=thermostatWarning(key,snapshot,isFresh);get('parameter-raw').textContent='';}
  function updateTrees(){
   const signature=JSON.stringify([snapshot.structure,snapshot.category_names,snapshot.menu.filter(m=>isThermostatMenu(m)||m.write_id).map(m=>[m.index,m.write_id,m.write_enabled])]);if(treeSignature===signature)return;treeSignature=signature;
   const all=buildTree(snapshot.structure,snapshot.category_names);trees={user:visibleTree(all,false),service:visibleTree(all,true),advanced:{entries:advancedEntries(snapshot.menu)}};
@@ -286,6 +295,7 @@
  function renderEspWifi(){const network=snapshot.esp_network||{},container=get('esp-wifi-values');container.replaceChildren();for(const [name,value]of [['Urz\u0105dzenie','ESP32-S3'],['Stan Wi-Fi',network.connected?'Po\u0142\u0105czony':'Roz\u0142\u0105czony'],['SSID',network.ssid],['Adres IP',network.connected?network.ip:null],['Si\u0142a sygna\u0142u',network.connected&&Number.isFinite(network.rssi_dbm)?network.rssi_dbm+' dBm':null],['Kana\u0142',network.connected?network.channel:null],['Adres mDNS',network.connected&&network.mdns?(network.hostname||'piec')+'.local':null],['Wersja firmware',snapshot.version]]){const row=make('div','parameter-row');row.append(make('span','param-name',name),make('strong','param-value',value??'---'));container.append(row);}}
  function renderSchema(){EcoHeatingSchema.render(snapshot,isFresh);}
  function init(){
+  EcoServiceActions.init();
   document.body.dataset.view='live';const syncNav=()=>get('nav-toggle').setAttribute('aria-expanded',String(matchMedia('(max-width: 900px)').matches?document.body.classList.contains('nav-open'):!document.body.classList.contains('nav-closed')));syncNav();window.addEventListener('resize',syncNav);get('nav-toggle').onclick=()=>{const mobile=matchMedia('(max-width: 900px)').matches;document.body.classList.toggle(mobile?'nav-open':'nav-closed');syncNav();if(view==='history')drawChart();};
   for(const kind of ['user','service','advanced'])get(kind+'-search').addEventListener('input',()=>renderTree(kind));
   get('schedule-source').onchange=renderSchedule;EcoHistory.init();
@@ -299,6 +309,6 @@
   EcoPellet.init();
   EcoTileLayout.init();
  }
- function render(view,data,fresh){if(view!=='live')EcoTileMotion.pause();snapshot=data;isFresh=fresh;EcoSettings.render(data,fresh);updateDialogs();switch(view){case'pellet':EcoPellet.render(data.pellet,fresh);break;case'live':renderTiles();updatePelletTile();break;case'user':case'service':case'advanced':renderTree(view);break;case'schema':renderSchema();break;case'schedule':renderSchedule();break;case'alarms':renderAlarms();break;case'history':renderHistory();break;case'settings':renderSettings();break;case'espwifi':renderEspWifi();break;case'tests':for(const form of document.querySelectorAll('.write-form')){const input=form.querySelector('input[type=number]'),target=data.targets?.[form.dataset.writeId];input.value=input.dataset.dirty==='true'?input.dataset.draft:isFresh&&data.targets_fresh&&target?target.before:'';}break;}renderDhwPriority();}
+ function render(view,data,fresh){if(view!=='live')EcoTileMotion.pause();snapshot=data;isFresh=fresh;EcoSettings.render(data,fresh);EcoServiceActions.render(data,fresh);updateDialogs();switch(view){case'pellet':EcoPellet.render(data.pellet,fresh);break;case'live':renderTiles();updatePelletTile();break;case'user':case'service':case'advanced':renderTree(view);break;case'schema':renderSchema();break;case'schedule':renderSchedule();break;case'alarms':renderAlarms();break;case'history':renderHistory();break;case'settings':renderSettings();break;case'espwifi':renderEspWifi();break;case'tests':for(const form of document.querySelectorAll('.write-form')){const input=form.querySelector('input[type=number]'),target=data.targets?.[form.dataset.writeId];input.value=input.dataset.dirty==='true'?input.dataset.draft:isFresh&&data.targets_fresh&&target?target.before:'';}break;}renderDhwPriority();}
  root.EcoMirror={init,render,openTemperature,ticketMatches,decodeSchedule,clock};
 })(globalThis);

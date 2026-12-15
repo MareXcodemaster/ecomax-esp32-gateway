@@ -5,6 +5,7 @@
 #include "identity_guard.hpp"
 #include "advanced_menu.hpp"
 #include "pellet_commands.hpp"
+#include "service_commands.hpp"
 #include "thermostat_decoder.hpp"
 #include "network_name.hpp"
 #include "wifi_retry.hpp"
@@ -28,6 +29,20 @@ void boiler_clock_tests();
 void schedule_run_tests();
 
 int main() {
+    {
+        uint8_t ack[]={0x68,0x0a,0,0,0x45,0xfc,0x2c,0xf1,0x06,0x16};
+        assert(service_commands::acknowledged(ack,sizeof(ack)));
+        for(unsigned n=0;n<sizeof(ack);++n)assert(!service_commands::acknowledged(ack,n));
+        ack[4]=80;assert(!service_commands::acknowledged(ack,sizeof(ack)));ack[4]=69;
+        ack[8]^=1;assert(!service_commands::acknowledged(ack,sizeof(ack)));
+        for(unsigned n=0;n<256;++n){const uint8_t code[]={static_cast<uint8_t>(n)};assert(service_commands::write_allowed(code,1,241)==(n==6));}
+        assert(!service_commands::write_allowed(nullptr,1,241));
+        assert(service_commands::confirmed("reset_counters",true,true));
+        assert(!service_commands::confirmed("reset_counters",false,true));
+        assert(!service_commands::confirmed("reset_counters",true,false));
+        assert(!service_commands::confirmed("clear_alarms",true,true));
+        puts("PASS service action: captured counter ACK, truncations, corruption, confirmation and unknown opcode rejection");
+    }
     schedule_run_tests();
     tailnet_tests();
     boiler_clock_tests();
@@ -73,10 +88,49 @@ int main() {
         puts("PASS pellet points: exact 100/0 mapping, neutral configuration, strict ACK and malformed-frame rejection");
     }
     {
+        plum::ThermostatSettings empty;empty.slots=3;
+        empty.values[0][0]={0,0,255,true};
+        for(unsigned i=1;i<plum::thermostat_parameters;++i)empty.values[0][i]={0,0,0,true};
+        assert(plum::thermostat_empty_cache(empty,0));
+        assert(!plum::thermostat_empty_cache(empty,1)&&!plum::thermostat_empty_cache(empty,8));
+        empty.values[0][9]={228,100,350,true};assert(!plum::thermostat_empty_cache(empty,0));
+        // Captured empty cache after an ACK: the stored day target changed,
+        // but all its limits stayed zero and the live target did not change.
+        uint8_t bytes[159];std::fill_n(bytes,sizeof(bytes),255);
+        bytes[0]=bytes[1]=0;bytes[2]=37;std::fill_n(bytes+6,51,0);bytes[8]=255;
+        plum::ThermostatSettings decoded;
+        assert(plum::decode_thermostats(bytes,sizeof(bytes),decoded)&&plum::thermostat_empty_cache(decoded,0));
+        bytes[39]=230;
+        assert(plum::decode_thermostats(bytes,sizeof(bytes),decoded)&&plum::thermostat_empty_cache(decoded,0));
+        assert(plum::thermostat_sync(decoded,0,2,22.8,22.4)==plum::ThermostatSync::invalid);
+        for(size_t n=0;n<sizeof(bytes);++n)assert(!plum::decode_thermostats(bytes,n,decoded));
+        bytes[39]=99;assert(!plum::decode_thermostats(bytes,sizeof(bytes),decoded));
+        bytes[39]=95;bytes[40]=1;assert(!plum::decode_thermostats(bytes,sizeof(bytes),decoded));
+        bytes[39]=230;bytes[40]=0;bytes[8]=7;assert(!plum::decode_thermostats(bytes,sizeof(bytes),decoded));bytes[8]=255;
+        bytes[24]=1;assert(!plum::decode_thermostats(bytes,sizeof(bytes),decoded));
+        plum::ThermostatReadback readback;
+        assert(readback.observe(true,23,23,22.8,110,110,100)==0); // Cache echo alone.
+        assert(readback.observe(true,23,23,23,100,110,100)==0); // Old parameter read.
+        assert(readback.observe(true,23,23,23,110,100,100)==0); // Old sensor read.
+        assert(readback.observe(true,23,23,23,110,110,100)==1);
+        assert(readback.observe(true,23,23,23,120,110,100)==1); // Same sensor frame.
+        assert(readback.observe(true,23,23,23,110,120,100)==1); // Same parameter read.
+        assert(readback.observe(true,23,23,23,120,120,100)==2);
+        assert(readback.observe(true,23,23,22.8,130,130,100)==0);
+        assert(readback.observe(true,23,23,NAN,140,140,100)==0);
+        assert(readback.observe(false,23,23,NAN,150,0,100)==1); // Inactive preset.
+        readback.reset();unsigned delayed=0;
+        for(uint64_t elapsed=500;elapsed<plum::thermostat_readback_timeout_ms&&delayed<2;elapsed+=500){
+            delayed=readback.observe(true,23,23,elapsed<20000?23.9:23,100+elapsed,100+elapsed,100);
+            if(elapsed<20000)assert(delayed==0); // Actual room target can lag the cache ACK.
+        }
+        assert(delayed==2);
         plum::ThermostatSettings settings;settings.slots=3;
         settings.values[0][0]={2,0,7,true};settings.values[0][9]={219,100,350,true};
         using Sync=plum::ThermostatSync;
         assert(plum::thermostat_sync(settings,0,2,21.8999996185,21.5)==Sync::ready);
+        settings.values[1][0]={2,0,7,true};settings.values[1][9]={230,100,350,true};
+        assert(plum::thermostat_sync(settings,1,2,23,22.4)==Sync::ready);
         assert(plum::thermostat_sync(settings,0,2,22,21.5)==Sync::pending);
         assert(plum::thermostat_sync(settings,0,1,21.9,21.5)==Sync::invalid);
         settings.values[0][10]={263,100,350,true};

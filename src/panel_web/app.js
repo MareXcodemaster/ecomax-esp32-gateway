@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 let csrf='',state=null,ticket=null,view='live',actionBusy=false,pollBusy=false,actionEpoch=0,serverReachable=true,menuSelection=null,lastNoticeJob=null;
 let controlTicket=null;
 let savingTemperature=false;
-let noticeKind='',noticeError=false;
+let noticeKind='',noticeError=false,noticeTimer=null;
 const modeLabel=mode=>EcoSettings.boilerModeLabel(mode,state?.write_transport);
 function renderControl(){
  const busy=actionBusy||state.busy||!!ticket||!!controlTicket,controls=state.controls||{},mode=fresh()?state.curr.mode:null;
@@ -36,7 +36,15 @@ function badge(label,kind='neutral'){const span=document.createElement('span');s
 function cell(row,value,cls=''){const td=document.createElement('td');td.textContent=value;td.className=cls;row.append(td);return td;}
 function preflightReadFailure(job){return job?.status==='failed'&&(job.kind==='prepare'&&job.dispatch_started!==true||['save','execute'].includes(job.kind)&&job.dispatch_started===false)&&['Brak zgodnego odczytu nastawy RS485','Brak zgodnego odczytu nastawy i aktywnego profilu RS485','Brak odczytu nastawy termostatu RS485','Odczyty nastawy i aktywnego profilu RS485 jeszcze nie sa zgodne. Nie wyslano zmiany'].includes(job.error);}
 function preflightRecovered(){const job=state?.job;if(!preflightReadFailure(job)||!serverReachable||!state.fresh||state.error||!state.targets_fresh||state.write_transport!=='rs485'||!Number.isFinite(job.finished_ms)||job.finished_ms<=0||!Number.isFinite(state.target_read_ms)||state.target_read_ms<=job.finished_ms||state.menu_read_error)return false;const targets=state.targets||{};return job.setting_id?!!targets[job.setting_id]&&targets[job.setting_id].write_ready!==false:Object.keys(targets).length>0&&Object.keys(state.target_errors||{}).length===0;}
-function notice(message,error=false,kind='operation'){if(error&&kind==='operation'&&preflightReadFailure(state?.job)&&message===state.job.error)kind='preflight';if(['connection','diagnostic','preflight'].includes(kind)&&noticeKind==='operation'&&noticeError)return;noticeKind=message?kind:'';noticeError=!!message&&error;text('notice',message);$('notice').classList.toggle('error',error);$('notice').hidden=!message;}
+function notice(message,error=false,kind='operation'){
+ if(error&&kind==='operation'&&preflightReadFailure(state?.job)&&message===state.job.error)kind='preflight';
+ if(['connection','diagnostic','preflight'].includes(kind)&&noticeKind==='operation'&&noticeError)return;
+ if(noticeTimer!==null){clearTimeout(noticeTimer);noticeTimer=null;}
+ noticeKind=message?kind:'';noticeError=!!message&&error;text('notice',message);
+ const success=!!message&&!error&&kind==='success',node=$('notice');node.classList.toggle('error',error);node.classList.toggle('success',success);node.setAttribute('role',error?'alert':'status');node.hidden=!message;
+ if(success)noticeTimer=setTimeout(()=>{if(noticeKind==='success')notice('');},6000);
+}
+function resultNotice(result,accepted=['verified','unchanged']){const ok=accepted.includes(result.state);notice(result.message,!ok,ok?'success':'operation');}
 function diagnosticRecovered(){const job=state?.job;if(!job||!['rs_probe','refresh','scan'].includes(job.kind)||!serverReachable||!state.fresh||state.error||!state.targets_fresh||!job.finished_ms)return false;return job.error==='Brak identyfikacji kotla po RS485'?state.rs485_identity_verified_ms>job.finished_ms:!state.menu_read_error&&state.target_read_ms>job.finished_ms;}
 function renderJobNotice(){const job=state.job,recovered=diagnosticRecovered(),preflightOk=preflightRecovered();if(job?.status==='failed'&&lastNoticeJob!==job.id){lastNoticeJob=job.id;if(!recovered&&!preflightOk)notice(job.error,true,['rs_probe','refresh','scan'].includes(job.kind)?'diagnostic':'operation');}if(noticeKind==='diagnostic'&&recovered)notice('');if(noticeKind==='preflight'&&preflightOk)notice('Odczyt nastawy jest juz aktualny. Poprzedniej zmiany nie wyslano; mozesz zapisac ja ponownie.',false,'preflight-recovered');}
 async function request(path,payload,signal){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000),cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();try{const response=await fetch(path,{method:payload?'POST':'GET',cache:'no-store',headers:payload?{'Content-Type':'application/json','X-Tester-Token':csrf,'X-Lazar-Request':'1'}:{},body:payload?JSON.stringify(payload):undefined,signal:controller.signal});const data=await response.json();if(!response.ok){if(response.status===401&&!$('esp-login').open)$('esp-login').showModal();const error=new Error(data.error||data.message||'HTTP '+response.status);error.status=response.status;error.busy=response.status===409&&data.busy===true;throw error;}return data;}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}}
@@ -133,7 +141,7 @@ async function saveTemperature(id,value,beforeWrite=()=>{}){
  if(state.targets[id].write_ready===false)throw new Error(state.targets[id].write_error||'Zapis tej nastawy jest zablokowany');
  savingTemperature=true;
  try{const result=await run('/api/write/save',{id,value,confirm:true});
-  beforeWrite();notice(result.message,!['verified','unchanged'].includes(result.state));return result;
+  beforeWrite();resultNotice(result);return result;
  }finally{savingTemperature=false;render();}
 }
 for(const button of document.querySelectorAll('button[data-view]'))button.onclick=()=>selectView(button.dataset.view);
@@ -143,7 +151,7 @@ $('boiler-start').onclick=()=>prepareControl('start');$('boiler-stop').onclick=(
 function cancelControl(){controlTicket=null;$('control-dialog').close();render();}
 for(const id of ['control-cancel','control-close'])$(id).onclick=cancelControl;
 $('control-dialog').addEventListener('cancel',()=>{controlTicket=null;render();});$('control-checkbox').onchange=()=>renderControl();
-$('control-form').onsubmit=async event=>{event.preventDefault();if(!controlTicket||!$('control-checkbox').checked)return;const token=controlTicket.token;controlTicket=null;$('control-dialog').close();try{const result=await run('/api/control/execute',{token,confirm:true});notice(result.message,!['verified','unchanged'].includes(result.state));}catch(error){notice(error.message,true);}};
+$('control-form').onsubmit=async event=>{event.preventDefault();if(!controlTicket||!$('control-checkbox').checked)return;const token=controlTicket.token;controlTicket=null;$('control-dialog').close();try{const result=await run('/api/control/execute',{token,confirm:true});resultNotice(result);}catch(error){notice(error.message,true);}};
 $('transport-select').onchange=async()=>{const mode=$('transport-select').value;if(mode==='rs485'){$('transport-confirm').checked=false;text('transport-error','');$('transport-dialog').showModal();}else try{await chooseTransport(mode);}catch(error){notice(error.message,true);render();}};
 $('transport-cancel').onclick=()=>{$('transport-dialog').close();render();};$('transport-dialog').addEventListener('cancel',()=>render());
 $('transport-form').onsubmit=async event=>{event.preventDefault();event.submitter.disabled=true;try{await chooseTransport('rs485',true);$('transport-dialog').close();render();}catch(error){text('transport-error',error.message);}finally{event.submitter.disabled=false;}};

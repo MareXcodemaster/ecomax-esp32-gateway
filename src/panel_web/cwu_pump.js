@@ -12,8 +12,22 @@
  }
  function validSettings(value){return Number.isFinite(value.lower)&&Number.isFinite(value.upper)&&value.lower>=5&&value.upper<=85&&value.upper-value.lower>=.5&&[0,1,2,3].includes(value.mode)&&typeof value.schedule_enabled==='boolean'&&validWeek(value.week);}
  function sameDevice(data,value){return !!data?.paired&&(value.mac?!!data.mac&&value.mac===data.mac:value.host===data.host);}
- if(typeof module!=='undefined'&&module.exports)module.exports={paint,validWeek,validSettings,sameDevice};
+ function healthWarning(data){
+  if(!data?.enabled||!data?.armed)return '';
+  if(data.auth_blocked)return 'Logowanie do Tapo jest wstrzymane. ESP nie może sterować pompką; sprawdź połączenie Tapo.';
+  if(!data.fresh)return 'Brak aktualnego potwierdzenia z Tapo. Pompka może nadal pracować; ESP próbuje odzyskać połączenie.';
+  if(!data.sensor_fresh)return 'Brak aktualnej temperatury CWU. Automatyka żąda wyłączenia pompki.';
+  if(data.pending||typeof data.diagnostics?.desired_on==='boolean'&&data.on!==data.diagnostics.desired_on)return data.diagnostics?.desired_on===false?'Pompka ma być wyłączona, ale nie ma jeszcze potwierdzenia wyłączenia.':'Oczekiwanie na potwierdzenie zmiany stanu pompki.';
+  return '';
+ }
+ function eventText(event){
+  const state=value=>value===true?'włączona':value===false?'wyłączona':'nieznany';
+  const labels={decision:'Decyzja automatyki: '+state(event.desired_on),unavailable:'Brak połączenia: '+(event.detail||'brak odczytu'),connected:'Połączenie z Tapo przywrócone',observed:'Odczyt gniazdka: '+state(event.on),command:'Wysłano polecenie: '+state(event.desired_on),confirmed:'Tapo potwierdziło: '+state(event.on),unconfirmed:'Brak potwierdzenia polecenia'+(event.detail?' — '+event.detail:''),settings:'Odczyt ustawień sterowania'};
+  return labels[event.kind]||'Zdarzenie';
+ }
+ if(typeof module!=='undefined'&&module.exports)module.exports={paint,validWeek,validSettings,sameDevice,healthWarning,eventText};
  if(typeof document==='undefined')return;
+ let historyLoading=false,historySequence=null;
  let snapshot=null,visible=false,busy=false,loading=false,dirty=false,lastRead=0,epoch=0,scanSequence=null,week=Array.from({length:7},()=>Array(6).fill(0)),painting=null,focus=0;
  const $=id=>document.getElementById(id),days=['Poniedzia\u0142ek','Wtorek','\u015aroda','Czwartek','Pi\u0105tek','Sobota','Niedziela'];
  const message=(value,error=false)=>{$('pump-message').textContent=value;$('pump-message').dataset.error=String(error);};
@@ -76,8 +90,30 @@
    button.setAttribute('aria-pressed',String(!!snapshot?.armed&&snapshot.mode===mode));
   }
  }
+ async function refreshHistory(force=false){
+  if(!visible||!$('pump-history').open||historyLoading||busy||!force&&historySequence===snapshot?.diagnostics?.sequence)return;
+  historyLoading=true;
+  try{
+   const data=await request('/api/cwu-pump?history=1'),events=data.diagnostics?.events;
+   if(!Array.isArray(events)){historySequence=null;return;}
+   historySequence=data.diagnostics.sequence;
+   const list=$('pump-events');list.replaceChildren();
+   for(const event of events.slice().reverse()){
+    const item=document.createElement('li'),heading=document.createElement('strong'),detail=document.createElement('span');
+    const time=event.epoch?new Date(event.epoch*1000).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'}):'Po starcie ESP: '+Math.round(event.uptime_ms/1000)+' s';
+    heading.textContent=time+' · '+eventText(event);
+    detail.textContent=(typeof event.temperature==='number'?'CWU '+event.temperature.toLocaleString('pl-PL',{maximumFractionDigits:2})+' °C':'Brak aktualnej temperatury')+' · '+(event.reason||'')+' · progi '+event.lower+' / '+event.upper+' °C';
+    item.append(heading,detail);list.append(item);
+   }
+   $('pump-history-note').textContent='Ostatnie '+events.length+' zdarzeń od uruchomienia ESP (maks. '+(data.diagnostics.capacity||96)+'). Restart ESP usuwa tę historię.';
+  }catch(error){$('pump-history-note').textContent='Nie udało się odczytać historii. '+error.message;historySequence=null;}
+  finally{historyLoading=false;}
+ }
  function render(data){
   snapshot=data;
+  const warning=healthWarning(data);$('pump-health').textContent=warning;$('pump-health').hidden=!warning;
+  $('pump-power-restore').hidden=data.diagnostics?.power_restore_on!==true;
+  refreshHistory();
   renderEnergy(data.energy);
   $('pump-enabled').checked=!!data.enabled;
   $('pump-content').hidden=!data.enabled;
@@ -113,7 +149,7 @@
  }
  async function refresh(force=false){
   if(!visible||loading||busy||(!force&&Date.now()-lastRead<1500))return;
-  loading=true;const started=epoch;try{const result=await request('/api/cwu-pump');if(started===epoch&&!busy){render(result);lastRead=Date.now();}}catch(error){if(started===epoch&&!busy){$('pump-link').textContent='Brak po\u0142\u0105czenia z ESP';$('pump-on').textContent='Stan nieznany';tapState('unknown');}}finally{loading=false;}
+  loading=true;const started=epoch;try{const result=await request('/api/cwu-pump');if(started===epoch&&!busy){render(result);lastRead=Date.now();}}catch(error){if(started===epoch&&!busy){$('pump-link').textContent='Brak po\u0142\u0105czenia z ESP';$('pump-on').textContent='Stan nieznany';tapState('unknown');$('pump-health').textContent='Brak połączenia z ESP. Stan pompki i wykonanie wyłączenia są nieznane.';$('pump-health').hidden=false;}}finally{loading=false;}
  }
  const operationId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
  async function prepareConnection(payload){
@@ -143,6 +179,11 @@
   const section=document.createElement('section');section.dataset.section='pump';section.hidden=true;
   section.innerHTML="\n<div class=\"pump-feature\"><label class=\"check\"><input id=\"pump-enabled\" type=\"checkbox\">Włącz obsługę cyrkulacji CWU</label><p id=\"pump-feature-hint\">Opcjonalne sterowanie pompą przez gniazdko Tapo P100, P105, P110, P110M lub P115 (KLAP / TPAP).</p></div>\n<div id=\"pump-content\" hidden>\n<div class=\"pump-overview\">\n<div id=\"pump-tap\" class=\"pump-tap\" data-state=\"unknown\" role=\"img\" aria-label=\"Stan cyrkulacji nieznany\"><svg class=\"loop-drawing\" aria-hidden=\"true\" focusable=\"false\"></svg><div class=\"pump-loop-legend\" aria-hidden=\"true\"><span><i class=\"hot-dot\"></i>Zasilanie CWU</span><span><i class=\"return-dot\"></i>Powrót cyrkulacji</span></div></div>\n<div class=\"pump-hero\"><div><h3>Pompa cyrkulacyjna</h3><p id=\"pump-device-name\" class=\"pump-alias\"></p><strong id=\"pump-on\">Stan nieznany</strong><p id=\"pump-link\">Nie skonfigurowano</p></div>\n<dl class=\"pump-status\"><div><dt>Temperatura CWU</dt><dd id=\"pump-temperature\">Brak odczytu</dd></div><div><dt>Tryb sterowania</dt><dd id=\"pump-mode-name\">Wybierz tryb</dd><small id=\"pump-reason\"></small></div></dl></div>\n</div>\n<div class=\"pump-controls\" role=\"group\" aria-label=\"Tryb pracy pompy\"><button id=\"pump-auto\" type=\"button\"><i data-lucide=\"thermometer\"></i>Automatycznie</button><button id=\"pump-manual\" type=\"button\"><i data-lucide=\"hand\"></i>Ręcznie</button><button id=\"pump-off\" type=\"button\"><i data-lucide=\"circle-stop\"></i>Wyłączona</button></div>\n<div id=\"pump-manual-controls\" class=\"pump-manual-controls\" hidden><h3>Sterowanie ręczne</h3><div class=\"pump-switches\"><button id=\"pump-start\" type=\"button\"><i data-lucide=\"power\"></i>Włącz pompę</button><button id=\"pump-stop\" type=\"button\"><i data-lucide=\"circle-stop\"></i>Wyłącz pompę</button></div></div>\n<div class=\"pump-rules\" id=\"pump-auto-panel\" hidden><h3>Ustawienia automatyczne</h3>\n<form id=\"pump-settings\" class=\"pump-settings\"><label class=\"pump-schedule-toggle\"><span><strong>Używaj harmonogramu</strong><small>Ustaw dni i godziny pracy pompy.</small></span><input id=\"pump-schedule-enabled\" type=\"checkbox\" role=\"switch\" aria-label=\"Używaj harmonogramu\"></label><div class=\"pump-fields pump-thresholds\"><label>Włącz od temperatury CWU [°C]<input id=\"pump-upper\" type=\"number\" min=\"5.5\" max=\"85\" step=\"0.5\" value=\"45\" required></label><label>Wyłącz po spadku do [°C]<input id=\"pump-lower\" type=\"number\" min=\"5\" max=\"84.5\" step=\"0.5\" value=\"40\" required></label></div>\n<div id=\"pump-schedule-panel\" hidden><div class=\"week-navigation\"><button id=\"pump-earlier\" class=\"icon\" type=\"button\" aria-label=\"Wcześniejsze godziny\" title=\"Wcześniejsze godziny\"><i data-lucide=\"chevron-left\"></i></button><button id=\"pump-later\" class=\"icon\" type=\"button\" aria-label=\"Późniejsze godziny\" title=\"Późniejsze godziny\"><i data-lucide=\"chevron-right\"></i></button></div><div class=\"week-scroll\" id=\"pump-week-scroll\"><table id=\"pump-week\" class=\"week-grid\" aria-label=\"Godziny dozwolonej pracy pompy\"></table></div><div class=\"schedule-legend\"><span><i class=\"full\"></i>Dozwolona praca</span><span><i class=\"reduced\"></i>Przerwa</span></div></div>\n<div class=\"actions\"><button id=\"pump-reset\" type=\"button\" hidden><i data-lucide=\"undo-2\"></i>Anuluj zmiany</button><button id=\"pump-save\" class=\"primary\" type=\"submit\"><i data-lucide=\"save\"></i>Zapisz i włącz automatykę</button></div></form></div>\n\n<section id=\"pump-energy\" class=\"pump-energy\" hidden><h3>Energia elektryczna</h3><dl class=\"pump-energy-values\"><div><dt>Pobór mocy</dt><dd id=\"pump-power\">Brak odczytu</dd></div><div><dt>Dzisiaj</dt><dd id=\"pump-energy-today\">Brak odczytu</dd></div><div><dt>Ostatnie 7 dni</dt><dd id=\"pump-energy-week\">Brak odczytu</dd></div><div><dt>Ten miesiąc</dt><dd id=\"pump-energy-month\">Brak odczytu</dd></div></dl><ol id=\"pump-energy-days\" class=\"pump-energy-days\" aria-label=\"Zużycie energii w ostatnich 7 dniach, łącznie z dzisiaj\"></ol></section><details class=\"pump-connect\" id=\"pump-connect\"><summary>Połączenie Tapo</summary><p id=\"pump-device\" class=\"pump-note\"></p><div class=\"pump-discovery\"><button type=\"button\" id=\"pump-scan\"><i data-lucide=\"search\"></i><span>Wyszukaj gniazdka</span></button><select id=\"pump-device-select\" aria-label=\"Znalezione gniazdka Tapo\" hidden></select></div><form id=\"pump-connect-form\"><div class=\"pump-fields\"><label>Adres IP gniazdka<input id=\"pump-host\" type=\"text\" inputmode=\"decimal\" placeholder=\"192.168.1.100\" required autocomplete=\"off\"></label><label>Konto Tapo<input id=\"pump-username\" type=\"email\" autocomplete=\"off\"></label><label>Hasło Tapo<input id=\"pump-password\" type=\"password\" autocomplete=\"off\" required></label></div><input id=\"pump-mac\" type=\"hidden\"><div class=\"actions\"><button type=\"submit\" id=\"pump-connect-save\"><i data-lucide=\"plug-zap\"></i>Połącz lokalnie</button></div></form></details>\n</div><p id=\"pump-message\" role=\"status\"></p>\n";
   const main=document.querySelector('main');main.insertBefore(section,main.querySelector('footer'));
+  const health=document.createElement('p');health.id='pump-health';health.className='pump-health';health.setAttribute('role','status');health.hidden=true;$('pump-content').prepend(health);
+  const history=document.createElement('details');history.id='pump-history';history.className='pump-history';
+  history.innerHTML='<summary>Historia sterowania pompką</summary><p id="pump-history-note">Ostatnie zdarzenia od uruchomienia ESP. Historia jest usuwana przy restarcie.</p><ol id="pump-events"></ol>';
+  $('pump-content').append(history);history.addEventListener('toggle',()=>refreshHistory(true));
+  const restore=document.createElement('p');restore.id='pump-power-restore';restore.className='pump-note';restore.hidden=true;restore.textContent='Tapo jest ustawione na włączenie po powrocie zasilania. Możesz zmienić „Stan domyślny” gniazdka na wyłączony w aplikacji Tapo.';$('pump-connect').append(restore);
   initDiagram();
   $('pump-username').required=false;
   $('pump-username').parentElement.firstChild.textContent='E-mail Tapo (opcjonalny dla TPAP)';

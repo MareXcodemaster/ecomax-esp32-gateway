@@ -5,7 +5,7 @@ const vm=require('node:vm');
 const {ticketMatches,isThermostatMenu}=require('../src/panel_web/mirror.js');
 const source=fs.readFileSync(require.resolve('../src/panel_web/app.js'),'utf8');
 const flowStart=source.indexOf('async function poll(){');
-const flow=source.slice(flowStart,source.indexOf('for(const button of document.querySelectorAll',flowStart));
+const flow=source.slice(source.indexOf('function resultNotice('),source.indexOf('function diagnosticRecovered('))+source.slice(flowStart,source.indexOf('for(const button of document.querySelectorAll',flowStart));
 const target={id:'1287',before:43,min:40,max:65,step:1};
 function context(overrides={}){
  return {csrf:'csrf',state:{targets:{'1287':target},targets_fresh:true,write_transport:'econet'},actionBusy:false,
@@ -72,6 +72,9 @@ test('room tiles use native Party and holiday targets only for the native route'
   assert.equal(targetIdForTile('ecoSterTemp1',{write_transport:'rs485',curr:{ecoSterMode1:mode|128}}),id);
   assert.equal(targetIdForTile('ecoSterTemp1',{write_transport:'econet',curr:{ecoSterMode1:mode}}),'legacy:'+id);
  }
+ assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'rs485',curr:{ecoSterMode2:2}}),'STER_TEMP_DAY_2');
+ assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'rs485',curr:{ecoSterMode2:5}}),'STER_TEMP_SET_PARTY_2');
+ assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'econet',curr:{ecoSterMode2:2}}),'STER_TEMP_DAY_2');
 });
 test('room menu includes RS485-backed entries as well as ecoNET entries',()=>{
  assert.equal(isThermostatMenu({source:'RS485_THERMOSTAT_PARAMETERS_220'}),true);

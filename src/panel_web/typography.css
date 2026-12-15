@@ -9,6 +9,11 @@ small,.muted,#read-time,footer{font-family:InterLocal,"Segoe UI",sans-serif;font
 .tile-reading small{grid-column:1/-1}
 .tile-reading .tile-target-now{font-size:12px;line-height:17px;color:#58636e}
 .eco-tile{height:auto;min-height:229px}
+#notice.success{background:#edf7ef;border-color:#a8cdb2;color:#176b3f}
+.eco-tile .thermostat-warning{width:32px;min-height:32px;padding:5px;margin-right:5px;border:0;background:#fff3df;color:#a84900;border-radius:50%;flex:none}
+.eco-tile .thermostat-warning[hidden]{display:none}
+.eco-tile .thermostat-warning svg{width:19px;height:19px;stroke-width:2.5}
+.eco-tile .thermostat-warning:hover{background:#ffe5bd}
 .dhw-priority{display:flex;flex-direction:column;gap:7px;padding:10px 0 12px;border-top:1px solid #dbe3de;margin-top:8px;text-align:center}
 .dhw-priority small{font-size:12px;line-height:17px;color:#38434d}
 .dhw-priority button{width:100%;min-height:38px;justify-content:center;padding:7px 6px;background:#176b67;color:#fff;border-color:#176b67;font-size:13px;line-height:18px;white-space:normal}

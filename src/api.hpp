@@ -1,3 +1,3 @@
 #pragma once
-namespace api { void start(); }
+namespace api { void start(); void activate(); }
 

@@ -1,10 +1,27 @@
 #include "circulation_policy.hpp"
+#include "pump_journal.hpp"
 #include "tapo_discovery.hpp"
 #include "tapo_energy.hpp"
 #include "tapo_session.hpp"
 #include "tapo_connection.hpp"
 #include <cassert>
 void circulation_tests() {
+    {
+        pump_journal::Journal journal;
+        pump_journal::Entry request;request.kind=pump_journal::Kind::command;request.decision={true,false,circulation::Reason::cold};request.observed=1;request.temperature=34.9;request.sensor_fresh=true;
+        journal.add(request);
+        auto failure=request;failure.kind=pump_journal::Kind::unconfirmed;failure.observed=-1;journal.add(failure,"Timeout");
+        auto confirmed=request;confirmed.kind=pump_journal::Kind::confirmed;confirmed.observed=0;journal.add(confirmed);
+        assert(journal.at(0).observed==1&&!journal.at(0).decision.on);
+        assert(journal.at(1).observed==-1&&journal.at(1).kind==pump_journal::Kind::unconfirmed);
+        assert(journal.at(2).observed==0&&journal.at(2).kind==pump_journal::Kind::confirmed);
+        for(unsigned n=0;n<200;++n)journal.add(request,"Probe");
+        assert(journal.count==journal.capacity&&journal.sequence==203);
+        assert(journal.at(0).sequence==108&&journal.at(journal.count-1).sequence==203);
+        for(size_t n=1;n<journal.count;++n)assert(journal.at(n).sequence==journal.at(n-1).sequence+1);
+        char long_error[200];for(auto &c:long_error)c='x';long_error[199]=0;journal.add(failure,long_error);
+        assert(journal.at(journal.count-1).detail[111]==0);
+    }
     {
         using namespace tapo_connection;
         assert(same_device("paired","192.0.2.10","021122334455","192.0.2.11","021122334455"));

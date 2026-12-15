@@ -1,5 +1,6 @@
 #include "runtime_stats.hpp"
 #include "cwu_pump.hpp"
+#include "pump_journal.hpp"
 #include "circulation_policy.hpp"
 #include "tapo_discovery.hpp"
 #include "tapo_energy.hpp"
@@ -63,6 +64,13 @@ uint64_t energy_ms=0,energy_history_ms=0;
 time_t energy_epoch=0;
 std::string status="Nie skonfigurowano",alias,model,protocol;
 circulation::Decision decision;
+pump_journal::Journal journal;
+double sensor_temperature=NAN;
+uint64_t sensor_age=UINT64_MAX,decision_ms=0,last_command_ms=0,last_confirmed_ms=0;
+bool sensor_current=false;
+unsigned read_failures=0,unconfirmed_commands=0;
+std::string outage;
+int power_restore_on=-1;
 std::vector<tapo_discovery::Device> discovered;
 bool scan_requested=false,scan_busy=false;
 unsigned scan_sequence=0;
@@ -70,6 +78,21 @@ std::string scan_request_id;
 struct Lock {SemaphoreHandle_t m;Lock(SemaphoreHandle_t v):m(v){xSemaphoreTake(m,portMAX_DELAY);}~Lock(){xSemaphoreGive(m);}};
 struct ConnectionEdit {bool active=false;~ConnectionEdit(){if(active){Lock l(mutex);connection_changing=false;}}};
 uint64_t now(){return esp_timer_get_time()/1000;}
+// All journal helpers are called with mutex held.
+void note(pump_journal::Kind kind,const char *detail="",int observed=-1){
+    pump_journal::Entry entry;entry.kind=kind;entry.uptime_ms=now();
+    auto epoch=time(nullptr);entry.epoch=epoch>=1735689600&&epoch<=4102444800?epoch:0;
+    entry.revision=config.revision;entry.temperature=sensor_temperature;entry.sensor_fresh=sensor_current;entry.sensor_age_ms=sensor_age;
+    entry.lower=config.rules.low;entry.upper=config.rules.high;entry.mode=config.rules.mode;entry.decision=decision;entry.observed=observed;
+    journal.add(entry,detail);
+}
+void unavailable(const std::string &message){
+    if(outage!=message){outage=message;note(pump_journal::Kind::unavailable,message.c_str());}
+}
+void publish(const circulation::Decision &next){
+    bool changed=!decision_ms||decision.manage!=next.manage||decision.on!=next.on||decision.reason!=next.reason;
+    decision=next;decision_ms=now();if(changed)note(pump_journal::Kind::decision);
+}
 int random_fill(void *,unsigned char *out,size_t size){esp_fill_random(out,size);return 0;}
 void crypto_yield(){vTaskDelay(1);}
 const cJSON *get(const cJSON *v,const char *key){return cJSON_GetObjectItemCaseSensitive(v,key);}
@@ -151,6 +174,11 @@ bool read(TapoClient &client,const Config &c,std::string &found_id,bool &on,std:
     mac=tapo_discovery::normalize_mac(text(get(r,"mac")));if(mac.empty()||(*c.mac&&mac!=c.mac))ok=false;
     on=cJSON_IsTrue(state);name.clear();auto encoded=text(get(r,"nickname"));
     if(encoded.size()<192){unsigned char decoded[145]{};size_t length=0;if(mbedtls_base64_decode(decoded,sizeof(decoded)-1,&length,reinterpret_cast<const unsigned char *>(encoded.data()),encoded.size())==0&&length<=96)name.assign(reinterpret_cast<char *>(decoded),length);}
+    if(ok){
+        auto *defaults=get(r,"default_states"),*restore=get(get(defaults,"state"),"on");
+        int value=text(get(defaults,"type"))=="custom"&&cJSON_IsBool(restore)?(cJSON_IsTrue(restore)?1:0):-1;
+        Lock l(mutex);power_restore_on=value;
+    }
     cJSON_Delete(body);return ok;
 }
 void run_session(){
@@ -170,23 +198,24 @@ void run_session(){
     for(;;){
         runtime_stats::sample(runtime_stats::Task::tapo,8192);
         vTaskDelay(pdMS_TO_TICKS(500));Config c;{Lock l(mutex);c=config;}
+        double temperature;uint64_t age;bool sensor=boiler::water_heater_temperature(temperature,age);
+        {Lock l(mutex);sensor_temperature=temperature;sensor_age=age;sensor_current=sensor;}
         {Lock l(mutex);if(refresh_requested){next_read=0;refresh_requested=false;}}
-        if(!c.enabled){client.reset();policy.demand=false;{Lock l(mutex);if(config.enabled)continue;known=linked=pending=scan_requested=scan_busy=false;decision={};status="Obsluga cyrkulacji wylaczona";}return;}
+        if(!c.enabled){client.reset();policy.demand=false;{Lock l(mutex);if(config.enabled)continue;known=linked=pending=scan_requested=scan_busy=false;publish({});status="Obsluga cyrkulacji wylaczona";unavailable(status);}return;}
         bool scan;{Lock l(mutex);scan=scan_requested;scan_requested=false;if(scan)scan_busy=true;}
         if(scan&&state::network().connected&&!updates::installing()){find(c);next_discovery=now()+60000;}
         else if(scan){Lock l(mutex);scan_busy=false;++scan_sequence;}
         if(!c.credentials||!state::network().connected||updates::installing()){
-            client.reset();{Lock l(mutex);linked=false;if(c.credentials)status=updates::installing()?"Aktualizacja ESP":"Brak Wi-Fi ESP";}
+            client.reset();{Lock l(mutex);linked=false;status=!c.credentials?"Brak danych Tapo":updates::installing()?"Aktualizacja ESP":"Brak Wi-Fi ESP";unavailable(status);}
             continue;
         }
-        if(c.auth_blocked){client.reset();Lock l(mutex);linked=false;status=*c.auth_error?c.auth_error:"Logowanie Tapo wstrzymane. Wpisz poprawne haslo i polacz ponownie";continue;}
-        if(c.revision!=revision){revision=c.revision;next_read=0;failures=0;if(policy_identity!=c.identity){policy.demand=false;next_energy=next_history=0;Lock l(mutex);energy={};energy_days={};energy_epoch=0;energy_ms=energy_history_ms=0;}policy_identity=c.identity;if(!session_key.matches(c)){client.reset();transport.host=c.host;session_key.capture(c);}Lock l(mutex);pending=false;retry_at_ms=0;}
-        double temperature;uint64_t age;bool sensor=boiler::water_heater_temperature(temperature,age);
+        if(c.auth_blocked){client.reset();Lock l(mutex);linked=false;status=*c.auth_error?c.auth_error:"Logowanie Tapo wstrzymane. Wpisz poprawne haslo i polacz ponownie";unavailable(status);continue;}
+        if(c.revision!=revision){revision=c.revision;next_read=0;failures=0;if(policy_identity!=c.identity){policy.demand=false;next_energy=next_history=0;Lock l(mutex);energy={};energy_days={};energy_epoch=0;energy_ms=energy_history_ms=0;}policy_identity=c.identity;if(!session_key.matches(c)){client.reset();transport.host=c.host;session_key.capture(c);}Lock l(mutex);pending=false;retry_at_ms=0;note(pump_journal::Kind::settings);}
         auto seconds=time(nullptr);tm local{};localtime_r(&seconds,&local);
         circulation::Input input;input.armed=c.armed&&*c.identity;input.fresh=sensor;input.temperature=temperature;
         input.clock=seconds>=1735689600&&seconds<=4102444800;input.day=(local.tm_wday+6)%7;input.slot=local.tm_hour*2+local.tm_min/30;input.now_ms=now();
         bool current_known,current_on,waiting;{Lock l(mutex);input.last_off_ms=last_off_ms;current_known=known&&linked;current_on=actual_on;waiting=pending;}
-        auto d=policy.step(c.rules,input);{Lock l(mutex);decision=d;}
+        auto d=policy.step(c.rules,input);{Lock l(mutex);publish(d);}
         bool need_change=d.manage&&current_known&&current_on!=d.on;
         if(now()<next_read&&(!need_change||failures||waiting))continue;
         bool authenticated=client.is_ready();
@@ -204,20 +233,25 @@ void run_session(){
                 state::log("Tapo auth stopped: stage=%s http=%d code=%d derive_ms=%lu total_ms=%lu",blocked.auth_stage,blocked.auth_http,blocked.auth_code,(unsigned long)blocked.derive_ms,(unsigned long)blocked.auth_ms);
                 updates::FlashGuard flash;
                 bool persisted=flash.acquired&&store(blocked);{Lock l(mutex);config.auth_blocked=true;linked=false;protocol=client.protocol();status=persisted?client.error():"Logowanie wstrzymane; nie zapisano blokady w pamieci";}
-                {Lock l(mutex);if(config.revision==blocked.revision)config=blocked;}
+                {Lock l(mutex);if(config.revision==blocked.revision)config=blocked;unavailable(status);}
                 continue;
             }
             if(failures>=2&&now()>=next_discovery){find(c);next_discovery=now()+60000;}
-            Lock l(mutex);linked=false;protocol=client.protocol();status=client.error();
+            Lock l(mutex);linked=false;protocol=client.protocol();status=client.error();unavailable(status);
             next_read=now()+tapo_session::retry_delay(failures++);retry_at_ms=next_read;continue;
         }
         std::string found,name,type,mac;bool on=false;
         if(!read(client,c,found,on,name,type,mac)){
             if(failures>=2&&now()>=next_discovery){find(c);next_discovery=now()+60000;}
             client.reset();Lock l(mutex);linked=false;status=client.error().empty()?"Brak potwierdzonego odczytu Tapo lub inne urzadzenie pod tym IP":client.error();
+            ++read_failures;unavailable(status);
             next_read=now()+tapo_session::retry_delay(failures++);retry_at_ms=next_read;continue;
         }
-        {Lock l(mutex);if(c.revision!=config.revision)continue;if(!on&&(!known||actual_on))last_off_ms=now();linked=known=true;actual_on=on;verified_ms=now();retry_at_ms=0;alias=name;model=type;protocol=client.protocol();status="Polaczono lokalnie / "+protocol;input.last_off_ms=last_off_ms;}
+        {Lock l(mutex);if(c.revision!=config.revision)continue;
+         if(!known||actual_on!=on)note(pump_journal::Kind::observed,"",on);
+         if(!linked||!outage.empty()){note(pump_journal::Kind::connected,"",on);outage.clear();}
+         if(!on&&(!known||actual_on)){last_off_ms=now();}
+         linked=known=true;actual_on=on;verified_ms=now();retry_at_ms=0;alias=name;model=type;protocol=client.protocol();status="Polaczono lokalnie / "+protocol;input.last_off_ms=last_off_ms;}
         if(!input.clock&&now()>=next_clock){
             cJSON *clock=nullptr;if(call(client,R"JSON({"method":"get_device_time"})JSON",clock)){
                 auto *value=get(get(clock,"result"),"timestamp");if(cJSON_IsNumber(value)&&value->valuedouble>=1735689600&&value->valuedouble<=4102444800)panel::set_clock(value->valuedouble);
@@ -225,9 +259,10 @@ void run_session(){
             cJSON_Delete(clock);next_clock=now()+300000;
         }
         input.now_ms=now();input.fresh=boiler::water_heater_temperature(input.temperature,age);
+        {Lock l(mutex);sensor_temperature=input.temperature;sensor_age=age;sensor_current=input.fresh;}
         seconds=time(nullptr);localtime_r(&seconds,&local);input.clock=seconds>=1735689600&&seconds<=4102444800;
         input.day=(local.tm_wday+6)%7;input.slot=local.tm_hour*2+local.tm_min/30;
-        d=policy.step(c.rules,input);{Lock l(mutex);decision=d;}
+        d=policy.step(c.rules,input);{Lock l(mutex);publish(d);}
         failures=0;
         if(!*c.identity){
             Lock save(config_mutex);{Lock l(mutex);if(c.revision!=config.revision)continue;}
@@ -238,14 +273,16 @@ void run_session(){
         }
         bool changing=d.manage&&on!=d.on;
         if(changing){
-            {Lock l(mutex);if(c.revision!=config.revision||connection_changing)continue;control_in_flight=true;pending=true;status="Oczekiwanie na potwierdzenie pompki";}
+            {Lock l(mutex);if(c.revision!=config.revision||connection_changing)continue;control_in_flight=true;pending=true;status="Oczekiwanie na potwierdzenie pompki";last_command_ms=now();note(pump_journal::Kind::command,"",on);}
             cJSON *response=nullptr;
             bool acknowledged=call(client,d.on?R"JSON({"method":"set_device_info","params":{"device_on":true}})JSON":R"JSON({"method":"set_device_info","params":{"device_on":false}})JSON",response);
             cJSON_Delete(response);{Lock l(mutex);++writes;}
             bool observed=false;std::string check_id,check_name,check_type,check_mac;
             bool checked=read(client,c,check_id,observed,check_name,check_type,check_mac);
             {Lock l(mutex);control_in_flight=false;if(c.revision!=config.revision)continue;linked=checked;if(checked){known=true;actual_on=observed;verified_ms=now();if(!observed)last_off_ms=now();}
-             pending=!checked||observed!=d.on;status=checked&&observed==d.on?"Stan potwierdzony w Tapo":"Zmiana niepotwierdzona; oczekiwanie na odczyt";}
+             pending=!checked||observed!=d.on;status=checked&&observed==d.on?"Stan potwierdzony w Tapo":"Zmiana niepotwierdzona; oczekiwanie na odczyt";
+             if(pending){++unconfirmed_commands;note(pump_journal::Kind::unconfirmed,client.error().c_str(),checked?int(observed):-1);}
+             else{last_confirmed_ms=now();note(pump_journal::Kind::confirmed,"",observed);}}
             if(!acknowledged||!checked)client.reset();
         }else{Lock l(mutex);pending=false;}
         // One bounded optional telemetry request per cycle, after relay control.
@@ -383,7 +420,7 @@ bool configure(const cJSON *request,std::string &error){
     {Lock l(mutex);config=next;if(action=="connect"){known=linked=pending=false;if(!reconnect){alias.clear();model.clear();protocol.clear();energy={};energy_days={};energy_ms=energy_history_ms=0;}}if(!next.enabled){known=linked=pending=false;decision={};}status=next.enabled?"Oczekiwanie na odczyt Tapo":"Obsluga cyrkulacji wylaczona";}
     if(next.enabled&&!start_worker()){error="Brak pamieci na zadanie Tapo";return false;}return true;
 }
-cJSON *snapshot(){
+cJSON *snapshot(bool include_history){
     auto *out=cJSON_CreateObject();if(!out)return nullptr;
     double temp;uint64_t age;bool sensor=boiler::water_heater_temperature(temp,age);
     Lock l(mutex);auto sampled_ms=now();bool fresh=linked&&known&&sampled_ms-verified_ms<=20000;
@@ -418,6 +455,33 @@ cJSON *snapshot(){
     auto *daily=cJSON_AddArrayToObject(meter,"days");
     if(dates)for(unsigned day=0;day<7;day++){auto *item=cJSON_CreateObject();tm date{};localtime_r(&current_days.start[day],&date);char label[11];strftime(label,sizeof(label),"%Y-%m-%d",&date);cJSON_AddStringToObject(item,"date",label);
         double value=day==6?(day_fresh?energy.today:NAN):(history_fresh?energy_days.kwh[day]:NAN);if(std::isfinite(value))cJSON_AddNumberToObject(item,"kwh",value);else cJSON_AddNullToObject(item,"kwh");cJSON_AddItemToArray(daily,item);}
+    auto *diagnostics=cJSON_AddObjectToObject(out,"diagnostics");
+    cJSON_AddNumberToObject(diagnostics,"read_failures",read_failures);cJSON_AddNumberToObject(diagnostics,"unconfirmed_commands",unconfirmed_commands);
+    bool decision_fresh=config.enabled&&config.armed&&decision.manage&&decision_ms&&sampled_ms-decision_ms<=15000;
+    if(decision_fresh)cJSON_AddBoolToObject(diagnostics,"desired_on",decision.on);else cJSON_AddNullToObject(diagnostics,"desired_on");
+    if(age!=UINT64_MAX)cJSON_AddNumberToObject(diagnostics,"sensor_age_ms",age);else cJSON_AddNullToObject(diagnostics,"sensor_age_ms");
+    if(known)cJSON_AddNumberToObject(diagnostics,"relay_age_ms",sampled_ms-verified_ms);else cJSON_AddNullToObject(diagnostics,"relay_age_ms");
+    if(last_command_ms)cJSON_AddNumberToObject(diagnostics,"last_command_age_ms",sampled_ms-last_command_ms);
+    if(last_confirmed_ms)cJSON_AddNumberToObject(diagnostics,"last_confirmed_age_ms",sampled_ms-last_confirmed_ms);
+    if(power_restore_on>=0)cJSON_AddBoolToObject(diagnostics,"power_restore_on",power_restore_on);else cJSON_AddNullToObject(diagnostics,"power_restore_on");
+    cJSON_AddNumberToObject(diagnostics,"sequence",journal.sequence);
+    if(include_history){
+        cJSON_AddStringToObject(diagnostics,"storage","ram_since_boot");cJSON_AddNumberToObject(diagnostics,"capacity",pump_journal::Journal::capacity);
+        auto *events=cJSON_AddArrayToObject(diagnostics,"events");
+        for(size_t n=0;n<journal.count;++n){
+            const auto &e=journal.at(n);auto *event=cJSON_CreateObject();cJSON_AddItemToArray(events,event);
+            cJSON_AddNumberToObject(event,"sequence",e.sequence);cJSON_AddNumberToObject(event,"epoch",e.epoch);cJSON_AddNumberToObject(event,"uptime_ms",e.uptime_ms);
+            cJSON_AddStringToObject(event,"kind",pump_journal::name(e.kind));cJSON_AddStringToObject(event,"detail",e.detail);
+            cJSON_AddStringToObject(event,"reason",reason(e.decision.reason));
+            if(e.decision.manage)cJSON_AddBoolToObject(event,"desired_on",e.decision.on);else cJSON_AddNullToObject(event,"desired_on");
+            if(e.observed>=0)cJSON_AddBoolToObject(event,"on",e.observed);else cJSON_AddNullToObject(event,"on");
+            if(e.sensor_fresh&&std::isfinite(e.temperature))cJSON_AddNumberToObject(event,"temperature",e.temperature);else cJSON_AddNullToObject(event,"temperature");
+            cJSON_AddBoolToObject(event,"sensor_fresh",e.sensor_fresh);
+            if(e.sensor_age_ms!=UINT64_MAX)cJSON_AddNumberToObject(event,"sensor_age_ms",e.sensor_age_ms);
+            cJSON_AddNumberToObject(event,"lower",e.lower/10.0);cJSON_AddNumberToObject(event,"upper",e.upper/10.0);
+            cJSON_AddNumberToObject(event,"mode",static_cast<unsigned>(e.mode));cJSON_AddNumberToObject(event,"revision",e.revision);
+        }
+    }
     cJSON_AddBoolToObject(out,"clock_valid",time(nullptr)>=1735689600);
     auto *week=cJSON_AddArrayToObject(out,"week");for(auto &day:config.rules.week){auto *row=cJSON_CreateArray();for(auto byte:day)cJSON_AddItemToArray(row,cJSON_CreateNumber(byte));cJSON_AddItemToArray(week,row);}
     return out;

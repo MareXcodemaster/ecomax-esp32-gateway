@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.0-beta.68
+
+- ecoMAX860P3-O i inne sterowniki z własnym katalogiem RS485: nastawy temperatury pokojowej są odczytywane oraz zapisywane osobno dla ecoSTER T1 i T2. Drugi regulator używa zweryfikowanego przesunięcia 12 parametrów protokołu, a wynik wymaga ACK i świeżego odczytu zwrotnego właściwego panelu.
+- Przy braku pełnej tabeli danego ecoSTER-a zapis nadal pozostaje zablokowany. Kafelek pokazuje stan odczytu; nie wysyła polecenia do innego regulatora ani do mieszacza.
+- Sprawdzanie bet na GitHubie akceptuje najnowsze poprawne wydanie z ograniczonego okna stron. Długa historia wydań nie jest już błędnie zgłaszana jako awaria pobierania.
+- Cyrkulacja Tapo: osobna historia ostatnich 96 zdarzeń od uruchomienia ESP, z temperaturą, progami, decyzją, poleceniem i niezależnym odczytem stanu gniazdka. Restart usuwa historię; odczyt na żądanie nie obciąża zwykłego odświeżania.
+- Widoczne ostrzeżenie o utracie łączności, braku temperatury lub niepotwierdzonym wyłączeniu. Diagnostyka liczy nieudane odczyty i niepotwierdzone polecenia. Panel pokazuje również wykryte włączanie Tapo po powrocie zasilania.
+- Progi, harmonogram i logika cyrkulacji pozostają bez zmian. Aktualizacja dodaje informacje potrzebne do wyjaśnienia zgłaszanych przerw sterowania; nie przesądza ich przyczyny.
+
+## 0.7.0-beta.66
+
+- Pellet: instrukcja kalibracji na podstawie dokumentacji HKS Lazar, z linkami do źródeł. Punkt 0% oznacza przyjęte minimum paliwa; poprawiono opis i potwierdzenie.
+- Potwierdzone operacje mają zielony komunikat znikający po 6 sekundach. Błędy i ostrzeżenia nie są automatycznie ukrywane; przyjęcie punktu kalibracji nadal jest odróżniane od zakończenia procesu.
+- Zapis aktywnej temperatury ecoSTER czeka do 45 sekund na opóźnione przekazanie celu z panelu pokojowego. Nadal wymaga dwóch nowych zgodnych odczytów i nie ponawia polecenia.
+
+## 0.7.0-beta.65
+
+- Mały pomarańczowy wykrzyknik na kafelku ecoSTER wskazuje brak aktualnego odczytu lub niepełne nastawy. Dotknięcie otwiera wyjaśnienie; ostrzeżenie znika po odzyskaniu danych.
+- Ostrzeżenie wynika z dostępności danych, nie z niezmieniającej się temperatury. Nie zgaduje stanu baterii ani przyczyny przerwy.
+
+## 0.7.0-beta.64
+
+- Niepelna tabela ecoSTER, takze z pozostawionym echem poprzedniego zapisu, jest rozpoznawana jako brak nastaw. Odczyty temperatur pozostaja widoczne; komunikat wskazuje ponowne uruchomienie panelu pokojowego.
+- Zapis aktywnej temperatury pokojowej wymaga poprawnych nastaw i zakresow, ACK, nowego odczytu tabeli oraz dwoch roznych nowych odczytow aktywnego celu. Samo echo zapisu nie jest sukcesem.
+- Po ponownym przeslaniu poprawnej tabeli edycja nastaw wraca przy zwyklym odswiezeniu panelu. Brak automatycznego ponawiania niepotwierdzonych zapisow.
+
+## 0.7.0-beta.63
+
+- Test HTTP przy starcie konczy sie przed dopuszczeniem przegladarek do serwera; nie koliduje z ponownym laczeniem otwartych paneli.
+- Kasuj liczniki: osobne potwierdzenie, znana wersja kotla i pojedyncze polecenie przechwycone z fizycznego panelu. ACK oznacza przyjecie polecenia, nie niezalezna weryfikacje licznikow.
+- Kasuj alarmy pozostaje jawnie niedostepne z ESP: przechwycenie wykazalo wyczyszczenie historii w panelu, bez ustalonego polecenia RS485.
+
+- Pusta tabela ecoSTER nie wyswietla juz fikcyjnych zer ani zakresow 0-0 w parametrach uzytkownika.
+
 ## 0.7.0-beta.62
 
 - Poprawiony widok telefonu przy aktywnym wcześniejszym włączeniu kotła: pełny komunikat zawija się w szerokości panelu, zamiast rozszerzać stronę i pozostawiać pusty pas po prawej.

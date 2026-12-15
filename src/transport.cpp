@@ -6,6 +6,7 @@
 #include "frame_parser.hpp"
 #include "state.hpp"
 #include "pellet_commands.hpp"
+#include "service_commands.hpp"
 #include "boiler_clock_codec.hpp"
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
@@ -51,20 +52,28 @@ static bool readonly_allowed(uint8_t type,const uint8_t *payload,size_t size,uin
     if(type==80||type==82) return payload[0]==32&&response==type+128;
     return (type==92||type==94||type==95)&&payload[0]==255&&response==type+128;
 }
+// Set-thermostat parameter 93 uses a flat index: parameters 1..12 are T1,
+// 13..24 T2.  Keep the allow-list narrow; the panel currently verifies only
+// these two observed ecoSTER slots before it can issue a write.
+static unsigned thermostat_parameter(uint8_t index) {
+    if(index<1||index>24)return 0;
+    return (index-1)%12+1;
+}
 static bool request_allowed(uint8_t type,const uint8_t *payload,size_t size,uint8_t response) {
     return readonly_allowed(type,payload,size,response)||(size==0&&type==25&&response==0)||
         (type==112&&pellet_commands::write_allowed(payload,size,response))||
-        (type==93&&size==2&&payload&&payload[0]==1&&(payload[1]&127)<=7&&response==221)||
+        (type==113&&service_commands::write_allowed(payload,size,response))||
+        (type==93&&size==2&&payload&&thermostat_parameter(payload[0])==1&&(payload[1]&127)<=7&&response==221)||
         (type==55&&size==46&&payload&&response==0&&payload[0]==1&&payload[1]<=9&&payload[2]<=1&&payload[3]<=100)||
         (type==86&&size==4&&payload&&payload[0]==5&&payload[1]==1&&payload[2]<255&&response==214)||
-        (type==93&&size==3&&payload&&(payload[0]==2||payload[0]==3||payload[0]==10||payload[0]==11)&&response==221&&
+        (type==93&&size==3&&payload&&(thermostat_parameter(payload[0])==2||thermostat_parameter(payload[0])==3||thermostat_parameter(payload[0])==10||thermostat_parameter(payload[0])==11)&&response==221&&
           (payload[1]|(payload[2]<<8))>=100&&(payload[1]|(payload[2]<<8))<=350) ||
-        (type==93&&size==3&&payload&&payload[0]==12&&response==221&&
+        (type==93&&size==3&&payload&&thermostat_parameter(payload[0])==12&&response==221&&
           (payload[1]|(payload[2]<<8))>=50&&(payload[1]|(payload[2]<<8))<=300) ||
         (type==93&&size==2&&payload&&response==221&&
-          ((payload[0]==4&&payload[1]>=60&&payload[1]<=140)||
-           (payload[0]>=5&&payload[0]<=8&&payload[1]>=1&&payload[1]<=60)||
-           (payload[0]==9&&payload[1]>=2&&payload[1]<=50))) ||
+          ((thermostat_parameter(payload[0])==4&&payload[1]>=60&&payload[1]<=140)||
+           (thermostat_parameter(payload[0])>=5&&thermostat_parameter(payload[0])<=8&&payload[1]>=1&&payload[1]<=60)||
+           (thermostat_parameter(payload[0])==9&&payload[1]>=2&&payload[1]<=50))) ||
         (type==52&&size==3&&payload&&payload[0]==0&&payload[1]==0&&payload[2]>=40&&payload[2]<=65&&response==180) ||
         (type==59&&size==1&&payload&&payload[0]<=1&&response==187) ||
         (type==87&&size==6&&payload&&payload[0]==1&&payload[1]==0&&payload[2]==4&&payload[4]==5&&
@@ -275,6 +284,9 @@ bool self_test() {
         !request_allowed(93,unknown,3,221)&&!request_allowed(93,too_low,3,221)&&!request_allowed(93,too_high,3,221)&&
         !request_allowed(93,room,2,221)&&!request_allowed(93,room,3,215)&&!request_allowed(93,nullptr,3,221)&&
         request_allowed(92,read,2,220)&&!request_allowed(92,read,2,212);
+    const uint8_t room_two[]={22,229,0},mode_two[]={13,2},unknown_slot[]={34,229,0};
+    guards=guards&&request_allowed(93,room_two,3,221)&&request_allowed(93,mode_two,2,221)&&
+        !request_allowed(93,unknown_slot,3,221);
     const uint8_t party[]={2,232,0},holiday[]={3,213,0},mode[]={1,2,0},mixer[]={0,0,46},bad_mixer[]={0,1,46},other_mixer[]={1,0,46};
     guards=guards&&request_allowed(93,party,3,221)&&request_allowed(93,holiday,3,221)&&
         !request_allowed(93,mode,3,221)&&request_allowed(52,mixer,3,180)&&
@@ -319,6 +331,9 @@ bool self_test() {
     reads=reads&&readonly_allowed(97,pellet_config,2,225)&&!readonly_allowed(112,pellet_config,2,240);
     guards=guards&&pellet_commands::point(100,pellet_point)&&request_allowed(112,pellet_point,3,240);
     pellet_point[1]=141;guards=guards&&!request_allowed(112,pellet_point,3,240);
+    const uint8_t counter_reset[]={6},unknown_service[]={7};
+    guards=guards&&request_allowed(113,counter_reset,1,241)&&!readonly_allowed(113,counter_reset,1,241)&&
+        !request_allowed(113,unknown_service,1,241)&&!request_allowed(113,counter_reset,1,240)&&!request_allowed(113,nullptr,1,241);
     uint8_t menu_request[11]{},panel_reply[12]{},ack_request[13]{},ack_reply[10]{};
     menu_request[7]=86; menu_request[8]=3; panel_reply[4]=80; panel_reply[7]=214; panel_reply[8]=3;
     reads=reads&&reply_matches(menu_request,11,214,panel_reply,12);

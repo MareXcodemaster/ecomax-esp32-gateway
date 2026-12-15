@@ -54,7 +54,7 @@
   if(saving||actionBusy)throw new Error('Trwa zapis.');saving=true;
   try{
    const result=await run('/api/write/save',{id,value,confirm:true,confirm_installation:installation,confirm_advanced:installation&&expected.advanced===true});
-   notice(result.message,!['verified','unchanged'].includes(result.state));return result;
+   resultNotice(result);return result;
   }finally{saving=false;}
  }
  function render(data,f){snap=data;isFresh=f;const t=data.targets?.['legacy:STER_MODE_1'];$('room-mode-value').textContent=f?(roomModes[roomMode(data.curr?.ecoSterMode1)]||'---'):'---';$('room-mode-edit').disabled=!f||!data.targets_fresh||!t||actionBusy||data.busy;$('room-mode-value').parentElement.hidden=!Number.isFinite(data.curr?.ecoSterMode1);if($('setting-dialog').open)update();}
@@ -165,7 +165,7 @@
   document.querySelector('.schedule-heading>.status').remove();document.querySelector('[data-section=service] .status').textContent='Nastawy instalacyjne';
   $('schedule-enabled').onchange=()=>{editSchedule().value[7][0]=$('schedule-enabled').checked?1:0;refreshSchedule();};reduction.oninput=()=>{editSchedule().value[7][1]=Number(reduction.value);refreshSchedule();};
   $('schedule-reset').onclick=()=>{scheduleDraft=null;weekSelection='';refreshSchedule();};
-  $('schedule-save').onclick=async()=>{if(!scheduleDraft||saving)return;const expected=clone(scheduleDraft);if(!validSchedule(expected.value)){notice('Nieprawid\u0142owy harmonogram.',true);return;}saving=true;try{const prepared=await run('/api/write/prepare',{id:'schedule:'+expected.key,before:expected.before,value:expected.value,day:scheduleDay});if(!same(prepared.before,expected.before))throw new Error('Harmonogram zmieniono poza formularzem.');const result=await run('/api/write/execute',{token:prepared.token,confirm:true});notice(result.message,!['verified','unchanged'].includes(result.state));if(['verified','unchanged'].includes(result.state))scheduleDraft=null;}catch(error){notice(error.message,true);}finally{saving=false;refreshSchedule();}};
+  $('schedule-save').onclick=async()=>{if(!scheduleDraft||saving)return;const expected=clone(scheduleDraft);if(!validSchedule(expected.value)){notice('Nieprawid\u0142owy harmonogram.',true);return;}saving=true;try{const prepared=await run('/api/write/prepare',{id:'schedule:'+expected.key,before:expected.before,value:expected.value,day:scheduleDay});if(!same(prepared.before,expected.before))throw new Error('Harmonogram zmieniono poza formularzem.');const result=await run('/api/write/execute',{token:prepared.token,confirm:true});resultNotice(result);if(['verified','unchanged'].includes(result.state))scheduleDraft=null;}catch(error){notice(error.message,true);}finally{saving=false;refreshSchedule();}};
   icons();
  }
  root.EcoSettings={init,render,open,schedule,scheduleData,boilerModeLabel,scheduleFresh,roomModes,roomMode};

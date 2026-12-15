@@ -28,3 +28,5 @@
 @media(max-width:800px){.pump-overview{grid-template-columns:minmax(0,1fr);gap:12px}.pump-tap{width:100%;height:auto}.pump-controls button{min-width:0;flex:1}.pump-fields{grid-template-columns:minmax(0,1fr)}.pump-discovery select{width:100%;flex-basis:100%}.pump-settings{padding:18px 0}}
 @media(max-width:420px){.pump-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pump-controls #pump-auto{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){.pump-tap .flow,.pump-tap .pump-rotor{animation:none!important}}
+
+.pump-health{padding:12px 14px;border:1px solid #e8ba74;border-radius:5px;background:#fff7e8;color:#815110;line-height:1.55;overflow-wrap:anywhere}.pump-health[hidden]{display:none}.pump-history{margin-top:20px;padding:16px 0;border-top:1px solid #dbe3de}.pump-history summary{cursor:pointer;font-weight:600}.pump-history p{font-size:13px;line-height:1.5}.pump-history ol{max-height:420px;overflow:auto;list-style:none;padding:0}.pump-history li{padding:10px 0;border-bottom:1px solid #dbe3de;overflow-wrap:anywhere}.pump-history strong,.pump-history li span{display:block;font-size:13px;line-height:1.5}.pump-history li span{color:#52675f}

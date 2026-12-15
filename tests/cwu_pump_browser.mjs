@@ -53,6 +53,22 @@ try{
    await page.locator('#pump-device-select').selectOption('021122334455');
   assert.equal(await page.locator('#pump-power').innerText(),'4,0 W');assert.equal(await page.locator('#pump-energy-week').innerText(),'0,070 kWh');assert.equal(await page.locator('#pump-energy-days li').count(),7);
   assert.deepEqual(await page.locator('.pump-controls button').allTextContents(),['Automatycznie','Ręcznie','Wyłączona']);
+  state.armed=true;state.diagnostics={desired_on:false,sequence:3,power_restore_on:true,capacity:96,events:[
+   {sequence:1,epoch:1796130000,kind:'command',desired_on:false,on:true,temperature:34.9,reason:'CWU ponizej dolnego progu',lower:35,upper:39},
+   {sequence:2,epoch:1796130001,kind:'unconfirmed',desired_on:false,on:null,temperature:34.9,reason:'CWU ponizej dolnego progu',lower:35,upper:39,detail:'Timeout'},
+   {sequence:3,epoch:1796130005,kind:'confirmed',desired_on:false,on:false,temperature:34.9,reason:'CWU ponizej dolnego progu',lower:35,upper:39}
+  ]};
+  state.on=true;await page.evaluate(()=>EcoCwuPump.refresh(true));await page.locator('#pump-health').filter({hasText:'nie ma jeszcze potwierdzenia wyłączenia'}).waitFor();
+  await page.locator('#pump-history summary').click();await page.locator('#pump-events li').first().waitFor();
+  assert.equal(await page.locator('#pump-events li').count(),3);
+  assert.match(await page.locator('#pump-events li').first().innerText(),/Tapo potwierdziło: wyłączona/);
+  assert.match(await page.locator('#pump-history-note').innerText(),/Restart ESP usuwa/);
+  assert.equal(await page.locator('#pump-power-restore').isVisible(),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  state.on=false;await page.evaluate(()=>EcoCwuPump.refresh(true));assert.equal(await page.locator('#pump-health').isHidden(),true);
+  await page.locator('#pump-history summary').click();
+  delete state.diagnostics;
+
   assert.equal(await page.locator('.pump-controls button').evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth)),true,'mode labels fit inside their controls');
   await page.locator('#pump-manual').click();await page.locator('#pump-manual-controls').waitFor();assert.equal(posts.at(-1).mode,3,'entering manual while OFF does not start the pump');
   await page.locator('#pump-start').click();await page.locator('#pump-message').filter({hasText:'Tryb zapisany'}).waitFor();
