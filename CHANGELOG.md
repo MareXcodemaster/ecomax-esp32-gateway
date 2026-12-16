@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0-beta.73
+
+- ecoMAX860P3-O z ecoSTER: poprawiono przygotowanie zapisu temperatury pokojowej. Kafelek i Parametry użytkownika używają teraz tej samej, zweryfikowanej ścieżki RS485 93/ACK/220 dla temperatur dziennej, nocnej, Party i Wakacje.
+- Gdy sterownik rzeczywiście raportuje drugi panel, Dane bieżące automatycznie pokazują osobny kafelek ecoSTER 2. Okno nastaw pozwala wybrać profile obu paneli; brak drugiego odczytu nie tworzy pustego kafelka.
+
 ## 0.7.0-beta.72
 
 - ecoMAX860P3-O z ecoSTER 1.21.27: dodano odczyt rozszerzonej ramki 220 z 15 pozycjami na regulator zamiast wcześniejszego wariantu 12. Odczyt i konfiguracja obu ecoSTER-ów wracają do stanu zgodnego.

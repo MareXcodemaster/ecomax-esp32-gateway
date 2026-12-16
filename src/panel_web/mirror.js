@@ -49,7 +49,7 @@
  const networkIds=new Set(['172','173','174','175','176','177','178','179','180','181','182','184']);
  function econetNetworkValue(id,data){if(!networkIds.has(String(id)))return undefined;if(!data.econet_network?.fresh)return data.econet_health?.fresh&&!data.econet_health.api_ok?'ecoNET niedost\u0119pny':'Brak aktualnego odczytu ecoNET';return data.econet_network.values?.[id]??null;}
  const fallbackTiles=[['mode'],['boilerPower'],['fuelLevel'],['fanPower'],['tempFlueGas'],['lambdaLevel'],['tempCO','tempCOSet'],['tempCWU','tempCWUSet'],['tempExternalSensor'],['mixerTemp1','mixerSetTemp1'],['tempFeeder'],['ecoSterTemp1','ecoSterSetTemp1']].map((v,i)=>({memberName_:v[0],setMemberName_:v[1],seqNo_:i}));
- const labels={mode:'Stan kot\u0142a',boilerPower:'Moc kot\u0142a',fuelLevel:'Poziom paliwa',fanPower:'Moc wentylatora',tempFlueGas:'Temperatura spalin',lambdaLevel:'Sonda Lambda',tempCO:'Temperatura kot\u0142a',tempCWU:'Temperatura CWU',tempExternalSensor:'Temperatura zewn\u0119trzna',mixerTemp1:'Temperatura mieszacza 1',mixerTemp2:'Temperatura mieszacza 2',tempFeeder:'Temperatura podajnika',ecoSterTemp1:'Temperatura ecoSTER 1'};
+ const labels={mode:'Stan kot\u0142a',boilerPower:'Moc kot\u0142a',fuelLevel:'Poziom paliwa',fanPower:'Moc wentylatora',tempFlueGas:'Temperatura spalin',lambdaLevel:'Sonda Lambda',tempCO:'Temperatura kot\u0142a',tempCWU:'Temperatura CWU',tempExternalSensor:'Temperatura zewn\u0119trzna',mixerTemp1:'Temperatura mieszacza 1',mixerTemp2:'Temperatura mieszacza 2',tempFeeder:'Temperatura podajnika',ecoSterTemp1:'Temperatura ecoSTER 1',ecoSterTemp2:'Temperatura ecoSTER 2'};
  function clock(slot){return String(Math.floor(slot/2)).padStart(2,'0')+':'+(slot%2?'30':'00');}
  function decodeSchedule(raw,day){
   if(!Array.isArray(raw)||raw.length!==8||!Number.isInteger(day)||day<0||day>6||!Array.isArray(raw[day])||raw[day].length!==6||raw[day].some(v=>!Number.isInteger(v)||v<0||v>255)||!Array.isArray(raw[7])||raw[7].length<4)return null;
@@ -90,6 +90,11 @@
    const existing=tiles.find(t=>t.memberName_===key);if(existing){existing.setMemberName_='mixerSetTemp'+i;continue;}
    const previous=tiles.map(t=>t.memberName_).lastIndexOf('mixerTemp'+(i-1));
    tiles.splice(previous>=0?previous+1:tiles.length,0,{memberName_:key,setMemberName_:'mixerSetTemp'+i});
+  }
+  for(let i=1;i<=8;i++){
+   const key='ecoSterTemp'+i;if(!finite(data.curr?.[key]))continue;
+   const existing=tiles.find(t=>t.memberName_===key);if(existing){existing.setMemberName_='ecoSterSetTemp'+i;continue;}
+   tiles.push({memberName_:key,setMemberName_:'ecoSterSetTemp'+i});
   }
   return tiles.map((t,i)=>({...t,seqNo_:i}));
  }

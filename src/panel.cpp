@@ -307,8 +307,11 @@ std::string room_wire_key(unsigned wire,unsigned slot) {
     std::string key=room_wire_keys[wire-1]; key.back()=static_cast<char>('1'+slot); return key;
 }
 int room_wire_index(const char *id) {
-    if(strncmp(id,"legacy:",7)||room_slot(id)<0)return -1;
-    const char *key=id+7;
+    // Temperature cards use the canonical STER_* IDs, while the generic
+    // parameter tree prefixes the same IDs with legacy:.  Both paths must
+    // reach the thermostat write command, never the remote-menu command.
+    const char *key=!strncmp(id,"legacy:",7)?id+7:id;
+    if(room_slot(key)<0)return -1;
     for(unsigned i=0;i<12;++i)if(strlen(key)==strlen(room_wire_keys[i])&&!strncmp(key,room_wire_keys[i],strlen(key)-1))return i+1;
     return -1;
 }
@@ -980,8 +983,12 @@ bool rs_room_refresh() {
     native_room_ms=now(); return true;
 }
 bool rs_inspect_temperature(const char *id,J *&out) {
-    if(discovered_profile)return fail("Wybierz nastawę w Parametrach użytkownika lub serwisowych tego kotła");
     auto *d=definition(id); if(!d) return false;
+    // The discovered P3 profile has no verified remote-menu index for the
+    // boiler/mixer cards.  ecoSTER temperatures are different: their
+    // dedicated 220/93 protocol has been verified, so allow both the live
+    // card and the User parameters entry to prepare the same write.
+    if(discovered_profile&&!d->legacy)return fail("Wybierz nastawę w Parametrach użytkownika lub serwisowych tego kotła");
     if((!native_identity||now()-native_identity_ms>30000)&&!rs_identify()) return false;
     if(d->legacy) {
         if(!rs_room_refresh()) return false;

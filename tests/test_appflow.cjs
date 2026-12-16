@@ -2,8 +2,9 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const {ticketMatches,isThermostatMenu}=require('../src/panel_web/mirror.js');
+const {ticketMatches,isThermostatMenu,liveTiles}=require('../src/panel_web/mirror.js');
 const source=fs.readFileSync(require.resolve('../src/panel_web/app.js'),'utf8');
+const panelSource=fs.readFileSync(require.resolve('../src/panel.cpp'),'utf8');
 const flowStart=source.indexOf('async function poll(){');
 const flow=source.slice(source.indexOf('function resultNotice('),source.indexOf('function diagnosticRecovered('))+source.slice(flowStart,source.indexOf('for(const button of document.querySelectorAll',flowStart));
 const target={id:'1287',before:43,min:40,max:65,step:1};
@@ -75,6 +76,15 @@ test('room tiles use native Party and holiday targets only for the native route'
  assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'rs485',curr:{ecoSterMode2:2}}),'STER_TEMP_DAY_2');
  assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'rs485',curr:{ecoSterMode2:5}}),'STER_TEMP_SET_PARTY_2');
  assert.equal(targetIdForTile('ecoSterTemp2',{write_transport:'econet',curr:{ecoSterMode2:2}}),'STER_TEMP_DAY_2');
+});
+test('a reported second ecoSTER gets its own tile without inventing one',()=>{
+ assert.deepEqual(liveTiles({curr:{ecoSterTemp1:22.1,ecoSterTemp2:21.7}}).filter(tile=>tile.memberName_.startsWith('ecoSterTemp')).map(tile=>tile.memberName_),['ecoSterTemp1','ecoSterTemp2']);
+ assert.deepEqual(liveTiles({curr:{ecoSterTemp1:22.1}}).filter(tile=>tile.memberName_.startsWith('ecoSterTemp')).map(tile=>tile.memberName_),['ecoSterTemp1']);
+});
+test('canonical ecoSTER temperature IDs keep the verified thermostat write route',()=>{
+ assert.match(panelSource,/const char \*key=!strncmp\(id,"legacy:",7\)\?id\+7:id;/);
+ assert.match(panelSource,/if\(discovered_profile&&!d->legacy\)return fail\("Wybierz nastawę/);
+ assert.doesNotMatch(panelSource,/if\(discovered_profile\)return fail\("Wybierz nastawę/);
 });
 test('room menu includes RS485-backed entries as well as ecoNET entries',()=>{
  assert.equal(isThermostatMenu({source:'RS485_THERMOSTAT_PARAMETERS_220'}),true);
