@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0-beta.74
+
+- Naprawiono rzeczywisty zapis ecoSTER 2 po RS485 dla ecoMAX860P3-O. Komenda 93 otrzymuje teraz adres z pełnego bloku termostatów (dla ramki 15-polowej: T2 dzienna to 25, nie 10 należące do T1). Zapis nadal wymaga ACK i świeżego odczytu zwrotnego.
+
 ## 0.7.0-beta.73
 
 - ecoMAX860P3-O z ecoSTER: poprawiono przygotowanie zapisu temperatury pokojowej. Kafelek i Parametry użytkownika używają teraz tej samej, zweryfikowanej ścieżki RS485 93/ACK/220 dla temperatur dziennej, nocnej, Party i Wakacje.

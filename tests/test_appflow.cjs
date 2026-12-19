@@ -84,6 +84,7 @@ test('a reported second ecoSTER gets its own tile without inventing one',()=>{
 test('canonical ecoSTER temperature IDs keep the verified thermostat write route',()=>{
  assert.match(panelSource,/const char \*key=!strncmp\(id,"legacy:",7\)\?id\+7:id;/);
  assert.match(panelSource,/if\(discovered_profile&&!d->legacy\)return fail\("Wybierz nastawę/);
+ assert.match(panelSource,/thermostat_parameter_address\(\s*static_cast<unsigned>\(num\(get\(current,"wire_index"\)\)\),\s*static_cast<unsigned>\(num\(get\(current,"thermostat_slot"\)\)\),\s*static_cast<unsigned>\(num\(get\(current,"parameter_count"\)\)\)\)/);
  assert.doesNotMatch(panelSource,/if\(discovered_profile\)return fail\("Wybierz nastawę/);
 });
 test('room menu includes RS485-backed entries as well as ecoNET entries',()=>{

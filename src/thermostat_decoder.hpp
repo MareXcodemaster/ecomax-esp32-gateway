@@ -22,6 +22,15 @@ inline int thermostat_temperature_index(unsigned position) {
 inline int thermostat_active_index(unsigned mode) {
     switch(mode) { case 1:return 10; case 2:return 9; case 5:return 1; case 6:return 2; case 7:return 11; default:return -1; }
 }
+// Command 93 addresses the complete parameter block, not a local field inside
+// one thermostat.  The P3 / ecoSTER 1.21.27 frame has a 15-field stride, so
+// T2 day temperature is address 25 (10 + 1 * 15), not address 10 of T1.
+inline int thermostat_parameter_address(unsigned wire_index,unsigned slot,unsigned wire_parameters) {
+    if(wire_index==0||wire_index>thermostat_parameters||slot>=8||
+       (wire_parameters!=thermostat_parameters&&wire_parameters!=thermostat_extended_parameters))return -1;
+    const unsigned address=wire_index+slot*wire_parameters;
+    return address<=255?static_cast<int>(address):-1;
+}
 struct ThermostatValue { uint16_t value=0, low=0, high=0; bool present=false; };
 struct ThermostatSettings {
     unsigned slots=0,wire_parameters=thermostat_parameters;
@@ -108,7 +117,10 @@ inline bool thermostat_self_test() {
     if(thermostat_temperature_index(5)!=1||thermostat_temperature_index(6)!=2||
        thermostat_temperature_index(2)!=9||thermostat_temperature_index(3)!=10||
        thermostat_temperature_index(1)!=-1||thermostat_active_index(0)!=-1||
-       thermostat_active_index(5)!=1||thermostat_active_index(6)!=2) return false;
+       thermostat_active_index(5)!=1||thermostat_active_index(6)!=2||
+       thermostat_parameter_address(10,0,15)!=10||thermostat_parameter_address(10,1,15)!=25||
+       thermostat_parameter_address(10,2,15)!=40||thermostat_parameter_address(10,1,12)!=22||
+       thermostat_parameter_address(13,1,15)!=-1) return false;
     // Captured RESPONSE_THERMOSTAT_PARAMETERS 220; two unused slots are all FF.
     const uint8_t prefix[]={0,0,37,255,255,255,2,0,7,231,0,100,0,94,1,212,0,100,0,94,1,
         109,60,140,6,1,60,4,1,60,57,1,60,16,1,60,6,2,50,220,0,100,0,94,1,

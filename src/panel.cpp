@@ -1415,20 +1415,29 @@ J *execute(const J *payload, const std::string &owner,const J *prepared_now=null
     if(d->legacy&&selected_mode=="rs485"&&!cJSON_IsTrue(get(t,"active_profile"))&&!equal(num(get(t,"active_target")),num(get(current,"active_target")))) { fail("Aktywny cel pokojowy zmienil sie. Zapis anulowany"); return nullptr; }
     bool audit=cJSON_IsTrue(get(t,"audit_same_value"));
     if(audit&&(selected_mode!="rs485"||!cJSON_IsTrue(get(payload,"confirm_audit_same_value"))||!equal(value,num(get(current,"before"))))) {fail("Audyt identycznej wartosci anulowany");return nullptr;}
+    const bool direct=selected_mode=="rs485";
+    int thermostat_address=-1;
+    if(direct&&d->legacy) {
+        thermostat_address=plum::thermostat_parameter_address(
+            static_cast<unsigned>(num(get(current,"wire_index"))),
+            static_cast<unsigned>(num(get(current,"thermostat_slot"))),
+            static_cast<unsigned>(num(get(current,"parameter_count"))));
+        if(thermostat_address<0) { fail("Nieprawidlowy adres parametru ecoSTER RS485"); return nullptr; }
+    }
     auto *result=cJSON_CreateObject(); for(auto k:{"id","name","before","menu_index","transport"}) copy(result,k,get(t,k)); number(result,"requested",value); copy(result,"effective_before",get(current,"effective"));
     flag(result,"audit_same_value",audit);
     if(!audit&&equal(value,num(get(t,"before")))) { text(result,"state","unchanged"); text(result,"message","Wartosc jest juz ustawiona. Nie wyslano polecenia"); flag(result,"sent",false); log_result("write","bez_zapisu",result); return result; }
     { Lock lock; number(data,"write_count",num(get(data,"write_count"),0)+1); }
     text(result,"state","pending"); text(result,"message","Trwa pojedynczy zapis nastawy"); log_result("write","pending",result);
     if(!journal()) { Lock lock; number(data,"write_count",num(get(data,"write_count"))-1); cJSON_DeleteItemFromArray(get(data,"tests"),0); cJSON_Delete(result); return nullptr; }
-    bool direct=selected_mode=="rs485", dispatched=true, ack=false;
+    bool dispatched=true, ack=false;
     text(result,"transport",direct?"rs485":"econet");
     phase(direct?"Wysylanie pojedynczego polecenia RS485":"Wysylanie pojedynczego polecenia do lokalnego ecoNET","dispatch"); auto sent=now();
     if(direct) {
         transport::Reply reply;
         if(d->legacy) {
             unsigned encoded=static_cast<unsigned>(std::lround(value*10));
-            uint8_t payload[]={static_cast<uint8_t>(num(get(current,"wire_index"))),static_cast<uint8_t>(encoded),static_cast<uint8_t>(encoded>>8)};
+            uint8_t payload[]={static_cast<uint8_t>(thermostat_address),static_cast<uint8_t>(encoded),static_cast<uint8_t>(encoded>>8)};
             ack=transport::request(93,payload,sizeof(payload),221,reply)&&reply.length==10;
         } else if(discovered_mixer_menu_index(d)>=0) {
             int index=discovered_mixer_menu_index(d);
