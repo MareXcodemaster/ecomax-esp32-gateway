@@ -5,6 +5,7 @@ const vm=require('node:vm');
 const {ticketMatches,isThermostatMenu,liveTiles}=require('../src/panel_web/mirror.js');
 const source=fs.readFileSync(require.resolve('../src/panel_web/app.js'),'utf8');
 const panelSource=fs.readFileSync(require.resolve('../src/panel.cpp'),'utf8');
+const transportSource=fs.readFileSync(require.resolve('../src/transport.cpp'),'utf8');
 const flowStart=source.indexOf('async function poll(){');
 const flow=source.slice(source.indexOf('function resultNotice('),source.indexOf('function diagnosticRecovered('))+source.slice(flowStart,source.indexOf('for(const button of document.querySelectorAll',flowStart));
 const target={id:'1287',before:43,min:40,max:65,step:1};
@@ -86,6 +87,11 @@ test('canonical ecoSTER temperature IDs keep the verified thermostat write route
  assert.match(panelSource,/if\(discovered_profile&&!d->legacy\)return fail\("Wybierz nastawę/);
  assert.match(panelSource,/thermostat_parameter_address\(\s*static_cast<unsigned>\(num\(get\(current,"wire_index"\)\)\),\s*static_cast<unsigned>\(num\(get\(current,"thermostat_slot"\)\)\),\s*static_cast<unsigned>\(num\(get\(current,"parameter_count"\)\)\)\)/);
  assert.doesNotMatch(panelSource,/if\(discovered_profile\)return fail\("Wybierz nastawę/);
+});
+test('extended ecoSTER 2 addresses remain accepted by the RS485 safety guard',()=>{
+ assert.match(transportSource,/address==field\|\|address==field\+12\|\|address==field\+15/);
+ assert.match(transportSource,/extended_day_two\[\]=\{25,229,0\}/);
+ assert.match(transportSource,/request_allowed\(93,extended_day_two,3,221\)/);
 });
 test('room menu includes RS485-backed entries as well as ecoNET entries',()=>{
  assert.equal(isThermostatMenu({source:'RS485_THERMOSTAT_PARAMETERS_220'}),true);

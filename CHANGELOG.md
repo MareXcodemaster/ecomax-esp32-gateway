@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0-beta.75
+
+- Naprawiono ostatnią blokadę zapisu ecoSTER 2 po RS485 w układzie 15-polowym ecoMAX860P3-O. Beta.74 prawidłowo wyliczała adres T2 (np. 25 dla temperatury dziennej), ale starsza lista bezpieczeństwa przepuszczała tylko adresy do 24 i zatrzymywała komendę przed wysłaniem. Teraz dopuszczane są wyłącznie zweryfikowane pola T2 w obu układach, nadal z ACK i odczytem zwrotnym.
+
 ## 0.7.0-beta.74
 
 - Naprawiono rzeczywisty zapis ecoSTER 2 po RS485 dla ecoMAX860P3-O. Komenda 93 otrzymuje teraz adres z pełnego bloku termostatów (dla ramki 15-polowej: T2 dzienna to 25, nie 10 należące do T1). Zapis nadal wymaga ACK i świeżego odczytu zwrotnego.
